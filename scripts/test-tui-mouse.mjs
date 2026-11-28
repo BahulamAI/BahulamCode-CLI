@@ -31,7 +31,7 @@ await send(3,'message_end','reviewer',{text:'AGENT_DETAILS'});
 setTimeout(()=>host.close(),12000).unref();
 `);
 const python = String.raw`
-import fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time
+import base64, fcntl, json, os, pty, re, select, signal, struct, subprocess, sys, termios, time
 sys.dont_write_bytecode=True
 sys.path.insert(0,${JSON.stringify(path.join(root, 'scripts'))})
 from tui_test_screen import Screen
@@ -96,6 +96,28 @@ try:
   scroll_until(65,'HISTORY_29')
   refresh(100)
   wait_text(b'HISTORY_29')
+ if enabled:
+  lines=terminal_screen.text().splitlines()
+  visible_before=set(re.findall(r'HISTORY_\d+',terminal_screen.text()))
+  row=next(i for i,line in enumerate(lines) if 'HISTORY_29' in line)
+  col=lines[row].index('HISTORY_29')+len('HISTORY_29')
+  os.write(master, ('\x1b[<0;%d;%dM'%(col,row+1)).encode())
+  os.write(master,b'\x1b[<32;1;1M')
+  pump(.9)
+  visible_after=set(re.findall(r'HISTORY_\d+',terminal_screen.text()))
+  assert visible_after-visible_before, 'Holding drag at top did not reveal earlier history'
+  # Wheel while held must retain the selection too.
+  os.write(master,b'\x1b[<64;1;1M')
+  pump(.12)
+  os.write(master,b'\x1b[<0;1;1m')
+  pump(.25)
+  copies=re.findall(rb'\x1b\]52;c;([^\x07]+)\x07',bytes(output))
+  assert copies, 'Drag release did not copy selected text'
+  copied=base64.b64decode(copies[-1]).decode('utf8')
+  assert 'HISTORY_29' in copied and any(label in copied for label in visible_after-visible_before), copied
+  os.write(master,b'\x1b')
+  pump(.1)
+  scroll_until(65,'HISTORY_29')
  os.write(master,b'\r')
  deadline=time.time()+3
  while not os.path.exists(sys.argv[2]) and time.time()<deadline: pump(0.03)
@@ -130,7 +152,7 @@ try {
   for (const mode of ['fullscreen', 'inline']) for (const setting of ['disabled', 'default', '3']) {
     const enabled = setting !== 'disabled';
     const resultFile = path.join(temp, `prompt-${mode}-${setting}.json`);
-    const env = { ...process.env, BAHULAM_HOME: temp, BAHULAM_TUI_BINARY: binary, BAHULAM_TUI_MODE: mode };
+    const env = { ...process.env, TERM: 'xterm-256color', BAHULAM_HOME: temp, BAHULAM_TUI_BINARY: binary, BAHULAM_TUI_MODE: mode, BAHULAM_CLIPBOARD: 'osc52' };
     if (setting === '3') env.BAHULAM_TUI_SCROLL_LINES = '3';
     else delete env.BAHULAM_TUI_SCROLL_LINES;
     if (enabled) delete env.BAHULAM_TUI_MOUSE;
@@ -140,7 +162,7 @@ try {
     assert.equal(result.error, undefined, result.error?.message);
     assert.equal(result.status, 0, `Mouse ${mode} ${setting}: ${result.stdout}\n${result.stderr}`);
   }
-  console.log('PASS: both Rust views scroll exactly 1 line by default and 3 with the override; history/agent navigation preserves drafts and restores terminal modes.');
+  console.log('PASS: both Rust views scroll exactly 1 line by default and 3 with the override; edge dragging and wheel-held selection copy off-screen rows; navigation preserves drafts and restores terminal modes.');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }

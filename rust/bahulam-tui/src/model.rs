@@ -173,7 +173,7 @@ pub struct Approval {
     pub reason: String,
     pub payload_ref: Option<String>,
 }
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Model {
     pub view_revision: u64,
     layout_changes: std::collections::VecDeque<(u64, usize)>,

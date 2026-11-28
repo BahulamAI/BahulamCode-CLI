@@ -2391,6 +2391,35 @@ fn browser_card_rows(
     output
 }
 
+/// Paint a frozen transcript page for drag selection without changing live hit targets.
+pub fn selection_page(
+    buffer: &mut ratatui::buffer::Buffer,
+    area: Rect,
+    model: &Model,
+    expanded: &HashSet<usize>,
+    focused: usize,
+    theme: &str,
+    agent: Option<&str>,
+    top: usize,
+) {
+    use ratatui::widgets::Widget;
+    ratatui::widgets::Clear.render(area, buffer);
+    let rows = transcript_lines(
+        model,
+        expanded,
+        Some(focused),
+        palette(theme),
+        area.width as usize,
+        agent,
+        top,
+        area.height as usize,
+    )
+    .into_iter()
+    .map(|(line, _)| line)
+    .collect::<Vec<_>>();
+    Paragraph::new(rows).render(area, buffer);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn transcript_lines(
     model: &Model,

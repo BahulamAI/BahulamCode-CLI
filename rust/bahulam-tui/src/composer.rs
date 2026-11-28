@@ -363,7 +363,7 @@ impl PromptLayout {
 }
 
 /// Local completion state. The host supplies the command catalog used by both clients.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SlashMenu {
     query: String,
     pub selected: usize,

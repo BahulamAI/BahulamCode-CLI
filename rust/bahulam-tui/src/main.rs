@@ -431,6 +431,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut selecting_text = false;
     let mut selection_frame_pending = false;
     let mut drag_selection: Option<bahulam_tui::text_selection::TextSelection> = None;
+    let mut selection_model: Option<bahulam_tui::model::Model> = None;
+    let mut selection_tick = std::time::Instant::now();
     let mut painted_buffer: Option<ratatui::buffer::Buffer> = None;
     let mut mouse_position: Option<ratatui::layout::Position> = None;
     let mut hovered_browser_link = None;
@@ -883,13 +885,51 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             follow = false;
         }
+        if drag_selection.is_none() {
+            selection_model = None;
+        }
+        if selection_tick.elapsed() >= Duration::from_millis(80) {
+            selection_tick = std::time::Instant::now();
+            if let Some(selection) = drag_selection.as_mut() {
+                if let Some(down) = selection.edge_direction() {
+                    if selection.scroll(down, 1) {
+                        scroll = selection.top;
+                        follow = false;
+                        painted_anchor = None;
+                        dirty = true;
+                    }
+                }
+            }
+        }
         if dirty && (!selecting_text || selection_frame_pending) {
             selection_frame_pending = false;
             if integration_config.sync {
                 write!(io::stdout(), "\x1b[?2026h")?;
             }
             let completed = terminal.draw(|frame| {
-                if let Some(selection) = drag_selection.as_ref().filter(|s| s.dragging) {
+                if let Some(selection) = drag_selection.as_mut().filter(|s| s.dragging) {
+                    if selection.needs_page {
+                        if let Some(frozen) = &selection_model {
+                            bahulam_tui::render::selection_page(
+                                &mut selection.snapshot,
+                                selection.area,
+                                frozen,
+                                &expanded,
+                                focused_card,
+                                &theme,
+                                agent_filter.as_deref(),
+                                selection.top,
+                            );
+                            for cell in &mut selection.snapshot.content {
+                                if cell.symbol().contains('\u{1b}')
+                                    || cell.symbol().contains('\u{10eeee}')
+                                {
+                                    cell.set_symbol(" ");
+                                }
+                            }
+                            selection.capture();
+                        }
+                    }
                     selection.paint(frame.buffer_mut());
                     let (hint, confirmed) = if selection.released {
                         model
@@ -899,7 +939,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|state| (state.composer_hint.clone(), state.copy_confirmed))
                             .unwrap_or_else(|| ("Text selected".into(), false))
                     } else {
-                        ("Release mouse to copy".into(), false)
+                        ("Drag at edge to scroll · Release to copy".into(), false)
                     };
                     let area = frame.area();
                     let footer = ratatui::layout::Rect::new(
@@ -2223,6 +2263,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         mouse.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                     ) {
+                        if let Some(selection) = drag_selection
+                            .as_mut()
+                            .filter(|s| s.dragging && !s.released)
+                        {
+                            if selection.scroll(
+                                mouse.kind == MouseEventKind::ScrollDown,
+                                usize::from(capabilities.scroll_lines),
+                            ) {
+                                scroll = selection.top;
+                                follow = false;
+                                painted_anchor = None;
+                            }
+                            continue;
+                        }
                         drag_selection = None;
                     }
                     // Click what is visibly painted, even if another streaming
@@ -2308,11 +2362,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                     inline_mode,
                                 );
                                 if state.interaction.is_none() && area.contains(position) {
+                                    let layout = history_geometry(
+                                        &state,
+                                        terminal.get_frame().area(),
+                                        &display_input,
+                                        inline_mode,
+                                        &expanded,
+                                        &theme,
+                                        agent_filter.as_deref(),
+                                    );
+                                    let top = if follow {
+                                        layout.end
+                                    } else {
+                                        scroll.min(layout.end)
+                                    };
+                                    selection_model = Some(state.clone());
+                                    selection_tick = std::time::Instant::now();
                                     drag_selection =
-                                        Some(bahulam_tui::text_selection::TextSelection::new(
+                                        Some(bahulam_tui::text_selection::TextSelection::new_at(
                                             buffer.clone(),
                                             area,
                                             position,
+                                            top,
+                                            layout.end,
                                         ));
                                 }
                             }
