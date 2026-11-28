@@ -1,124 +1,59 @@
-# Terminal-Bench Evaluation
+# Terminal-Bench
 
 ## Overview
 
-Terminal-Bench evaluates AI agents on 89 terminal tasks across:
-- Software engineering
-- Machine learning
-- Security
-- Data science
-- System administration
+Terminal-Bench evaluates AI agents on realistic multi-step shell tasks in
+isolated containers (software engineering, ML, security, data science, sysadmin).
 
 Website: https://www.tbench.ai
-GitHub: https://github.com/laude-institute/terminal-bench
+Harness: https://github.com/harbor-framework/harbor (Terminal-Bench moved from
+the old `tb`/`terminal_bench` package to Harbor; `terminal-bench-core==0.1.1`
+is no longer the current dataset -- `terminal-bench/terminal-bench@4.1.0` is)
 
-## Setup (Azure VM)
+## Bahulam Agent Adapter
 
-```bash
-ssh azureuser@20.9.77.9
-./setup-terminal-bench.sh
+`bahulam_agent.py` is a Harbor `BaseInstalledAgent` that installs the
+published `@bahulam/code` npm package into the task container and drives it
+headlessly:
+
+```
+bahulam --headless --verbose --local -m <model> -p <instruction>
 ```
 
-## Kepler Benchmark Adapter
+All model routing goes through the Bahulam Gateway, so unlike most Harbor
+agent adapters there's no per-provider credential/base-url resolution --
+just `B0_TOKEN` and a model slug.
 
-This folder is for Terminal-Bench only. It is intentionally separate from the
-production CLI flow so you can re-use the benchmark harness in another
-environment without changing the actual Kepler app.
+This replaces the pre-rebrand `kepler_agent.py`, which drove a locally-spawned
+"Kepler" SSE backend on a fixed port and targeted the old `tb` CLI's
+`BaseAgent` interface (sync `perform_task`, not Harbor's async `run`).
 
-What it tests:
-
-- Kepler backend execution over the SSE/callback loop
-- Kepler tool routing inside Terminal-Bench task containers
-- Provider caching under the benchmark workload
-- Backend isolation on its own port and virtual environment
-
-What it does not test:
-
-- The raw Terminus/LiteLLM baseline
-- The production `kepler` CLI entrypoint
-
-## Layout
-
-- `kepler_agent.py` is the custom Terminal-Bench agent.
-- `setup-kepler-backend.sh` creates the isolated backend venv.
-- `run-kepler-backend.sh` starts the dedicated backend on port `8001`.
-- `run-kepler-benchmark.sh` runs `tb` with `--agent-import-path kepler_agent:KeplerAgent`.
-
-## Reusable Setup
-
-Set these variables before running on a different machine:
-
-- `BACKEND_DIR`
-- `FRAMEWORK_DIR`
-- `VENV_DIR`
-- `TB_VENV`
-- `TARANG_NPM_DIR`
-- `ENV_FILE`
-- `BACKEND_URL`
-- `PORT`
-- `MODEL`
-- `DATASET`
-- `CONCURRENCY`
-
-Create a benchmark env file with the backend auth and provider credentials:
+## Setup
 
 ```bash
-cat > .tarang-tbench.env <<'EOF'
-AGENT_FRAMEWORK_TOKEN=...
-OPENROUTER_API_KEY=...
-LICENSE_KEY=...
-SKIP_QUOTA=1
-TARANG_ENV=local
-EOF
-chmod 600 .tarang-tbench.env
+uv venv harbor-env --python 3.13   # must be arm64 on Apple Silicon -- an x86_64
+                                    # interpreter fails building harbor's cryptography dep
+uv pip install --python harbor-env/bin/python harbor
 ```
 
-Run the isolated backend:
+## Run
 
 ```bash
-benchmark/terminal-bench/setup-kepler-backend.sh
-benchmark/terminal-bench/run-kepler-backend.sh
+export B0_TOKEN=b0_...
+HARBOR_VENV=./harbor-env ./run-bahulam-benchmark.sh --model deepseek/deepseek-v4-flash
+
+# Smoke test on one trivial built-in task before a full run:
+HARBOR_VENV=./harbor-env ./run-bahulam-benchmark.sh --task-id hello-world --n-tasks 1
 ```
 
-Run a smoke test:
+## Runs
 
-```bash
-benchmark/terminal-bench/run-kepler-benchmark.sh --task-id hello-world --n-tasks 1
-```
-
-Run the full dataset:
-
-```bash
-benchmark/terminal-bench/run-kepler-benchmark.sh
-```
-
-## Notes
-
-- The benchmark adapter maps Terminal-Bench task paths into a per-trial
-  workspace alias so memory does not leak between runs.
-- If a task returns `0` input tokens, the adapter never reached the backend.
-  Check the benchmark event log first, then the backend auth/URL.
-
-## Raw Model Baseline
-
-```bash
-# Using Terminus agent with our model (via OpenRouter)
-tb run --agent terminus --model deepseek/deepseek-v4-flash \
-  --dataset terminal-bench-core==0.1.1
-
-# Or quick run without cloning
-uvx terminal-bench run -d terminal-bench-core==0.1.1 \
-  -a terminus -m deepseek/deepseek-v4-flash
-```
+| Date | Config | Model | Harness | Notes |
+|---|---|---|---|---|
+| 2026-07 | tbench-v0.1.1-flash-10 | deepseek-v4-flash | tb (pre-Harbor, Kepler backend) | Historical, see suites/terminal-bench in bahulam-benchmarks |
 
 ## Leaderboard Submission
 
-Email results to:
-- mikeam@cs.stanford.edu
-- alex@laude.org
-
-Must use: `terminal-bench-core@0.1.1` with default timeouts.
-
-## Results
-
-Results saved to: `benchmark/results/terminal-bench/`
+Must use the dataset version a given leaderboard round pins (e.g.
+`terminal-bench/terminal-bench@4.1.0`) with default timeouts. See
+https://harborframework.com/docs for current submission instructions.
