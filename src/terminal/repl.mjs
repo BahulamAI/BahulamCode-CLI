@@ -598,11 +598,24 @@ function persistSessionModelState(ctx) {
 }
 
 function printModelCatalogRows(rows) {
-  for (const m of rows) {
-    const badge = modelCreditBadge(m, isByokModelRoute());
-    const category = formatCategoryBadge(modelDisplayCategory(m));
-    const price = badge ? c.dim(badge.padEnd(16)) : ''.padEnd(16);
-    process.stderr.write(`  ${c.brand(String(m.id || '').padEnd(38))} ${price} ${category}\n`);
+  // Column-aligned table with a header row (computed per render so widths
+  // adapt to the widest visible cell, ANSI-safe).
+  const cells = rows.map(m => ({
+    m,
+    model: m.label || m.id || '',
+    id: String(m.id || ''),
+    price: modelCreditBadge(m, isByokModelRoute()) || '-',
+    category: formatCategoryBadge(modelDisplayCategory(m)),
+  }));
+  const modelW = Math.max(5, ...cells.map(r => visibleWidth(r.model)));
+  const priceW = Math.max(10, ...cells.map(r => visibleWidth(r.price)));
+  const idW = Math.min(48, Math.max(7, ...cells.map(r => visibleWidth(r.id))));
+  process.stderr.write(`  ${c.dim('Model'.padEnd(modelW, ' '))}  ${c.dim('Price / access'.padEnd(priceW, ' '))}  ${c.dim('Category')}${idW > 7 ? `  ${c.dim('Id'.padEnd(idW, ' '))}` : ''}\n`);
+  for (const r of cells) {
+    const model = r.model.length > modelW ? r.model.slice(0, Math.max(4, modelW - 1)) + '…' : r.model;
+    const price = visibleWidth(r.price) > priceW ? stripAnsi(r.price).slice(0, Math.max(3, priceW - 1)) + '…' : r.price;
+    const id = visibleWidth(r.id) > idW ? stripAnsi(r.id).slice(0, Math.max(3, idW - 1)) + '…' : r.id;
+    process.stderr.write(`  ${c.brand(model.padEnd(modelW, ' '))}  ${c.dim(price.padEnd(priceW, ' '))}  ${r.category}${idW > 7 ? `  ${c.gray(id.padEnd(idW, ' '))}` : ''}\n`);
   }
 }
 
@@ -4518,13 +4531,22 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
         process.stderr.write(`  ${c.gray('No resumable sessions found.')}\n`);
         return;
       }
+      // Column-aligned table: name · last used · project · msgs · session id
+      const rows = resumable.map(s => ({
+        s,
+        name: oneLineInstruction(s.instruction, 44),
+        lastUsed: formatRelativeTime(s.updatedAt || s.startedAt) || '?',
+        project: s.project || path.basename(s.projectPath || '') || '(unknown)',
+        msgs: messageCountLabel(s.messageCount),
+      }));
+      const nameW = Math.max(8, ...rows.map(r => visibleWidth(r.name)));
+      const lastW = Math.max(9, ...rows.map(r => visibleWidth(r.lastUsed)));
+      const projW = Math.max(7, ...rows.map(r => visibleWidth(r.project)));
       process.stderr.write(`\n  ${c.bold('Resumable Sessions')}\n`);
-      process.stderr.write(`  ${c.dim('─'.repeat(60))}\n`);
-      for (const s of resumable) {
-        const date = sessionListTimestamp(s);
-        const instr = oneLineInstruction(s.instruction, 72);
-        const project = s.project || path.basename(s.projectPath || '') || '(unknown)';
-        process.stderr.write(`  ${c.brand(s.sessionId)}  ${c.brand(project)}  ${c.dim(date)}  ${messageCountLabel(s.messageCount)}  ${c.dim(instr)}\n`);
+      process.stderr.write(`  ${c.gray('─'.repeat(Math.min(96, 12 + nameW + lastW + projW + 22)))}\n`);
+      process.stderr.write(`  ${c.dim('Name'.padEnd(nameW, ' '))}  ${c.dim('Last used'.padEnd(lastW, ' '))}  ${c.dim('Project'.padEnd(projW, ' '))}  ${c.dim('Size')}  ${c.dim('Session')}\n`);
+      for (const r of rows) {
+        process.stderr.write(`  ${c.brand(r.name.padEnd(nameW, ' '))}  ${c.dim(r.lastUsed.padEnd(lastW, ' '))}  ${c.dim(r.project.padEnd(projW, ' '))}  ${c.dim(r.msgs)}  ${c.gray(r.s.sessionId)}\n`);
       }
       process.stderr.write(`\n  ${c.dim('Resume with:')} bahulam-code --resume <sessionId>\n`);
       return;

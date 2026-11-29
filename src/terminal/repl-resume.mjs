@@ -13,6 +13,7 @@
 
 import { c } from './ansi.mjs';
 import { term } from '../ui/term.mjs';
+import { width as visibleWidth } from '../ui/palette.mjs';
 import { session, orbitRef, sessionMgrRef } from './repl-state.mjs';
 import { safeCwd } from './repl-utils.mjs';
 import { startContentStream, flushContent, stopSpinner } from './repl-render.mjs';
@@ -97,20 +98,35 @@ export async function pickResumableSession(resumable, ctx) {
       lines.push(`  ${c.bold('Resume a session')}`);
       lines.push('');
       const end = Math.min(offset + pageSize, resumable.length);
+
+      // Precompute widths for a column-aligned table.
+      const rows = [];
       for (let i = offset; i < end; i++) {
         const s = resumable[i];
-        const marker = i === selected ? c.brand('▸') : ' ';
-        const num = c.dim(`[${String(i + 1).padStart(numWidth, ' ')}]`);
-        const project = (s.project || '(unknown)').padEnd(18, ' ').slice(0, 18);
-        const ago = formatRelativeTime(s.updatedAt || s.startedAt).padEnd(9, ' ').slice(0, 9);
-        const status = endStatusMarker(s.endStatus);
-        const msgs = String(s.messageCount).padStart(3, ' ') + ' msgs';
+        rows.push({
+          index: i,
+          s,
+          session: oneLineInstruction(s.instruction, 40),
+          lastUsed: formatRelativeTime(s.updatedAt || s.startedAt) || '?',
+          status: endStatusMarker(s.endStatus),
+          msgs: String(s.messageCount) + ' msgs',
+        });
+      }
+      const sessionW = Math.max(7, ...rows.map(r => visibleWidth(r.session)));
+      const lastW = Math.max(9, ...rows.map(r => visibleWidth(r.lastUsed)));
+      const msgsW = Math.max(6, ...rows.map(r => r.msgs.length));
+
+      lines.push(`  ${c.dim('Session'.padEnd(sessionW, ' '))}  ${c.dim('Last used'.padEnd(lastW, ' '))}  ${c.dim('Size'.padStart(msgsW, ' '))}  ${c.dim('Ctx')} ${c.dim('Cost')}`);
+      for (const r of rows) {
+        const s = r.s;
+        const marker = r.index === selected ? c.brand('▸') : ' ';
+        const num = c.dim(`[${String(r.index + 1).padStart(numWidth, ' ')}]`);
         const ctx = formatResumeContextStatus(s);
         const cost = formatSessionCost(s.costUsd);
-        const partial = s.partial ? c.yellow(' ⚠partial') : '';
-        const instr = oneLineInstruction(s.instruction, 48);
+        const partial = s.partial ? c.yellow('⚠') : ' ';
+        const project = (s.project || '(unknown)').slice(0, 16);
         lines.push(fitAnsiLine(
-          `  ${marker} ${num} ${c.brand(project)} ${c.dim(ago)} ${status} ${c.dim(msgs)} ${ctx} ${cost}${partial}  ${c.dim(instr)}`,
+          `  ${marker} ${num} ${c.brand(r.session.padEnd(sessionW, ' '))}  ${c.dim(r.lastUsed.padEnd(lastW, ' '))}  ${r.msgs.padStart(msgsW, ' ')}  ${ctx} ${cost}${partial}  ${c.dim(project)}`,
           cols - 1
         ));
       }

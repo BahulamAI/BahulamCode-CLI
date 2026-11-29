@@ -9,10 +9,18 @@ import { resolveLintCommand } from './lint-resolver.mjs';
 
 // ── Command Classification ──────────────────────────────────
 
-// Shipped default output cap (chars) for all command types. Set BAHULAM_OUTPUT_LIMIT
-// to override (e.g. 0 disables truncation, or a custom cap).
-const DEFAULT_OUTPUT_LIMIT = 20000;
-const GLOBAL_OUTPUT_LIMIT = Number.parseInt(process.env.BAHULAM_OUTPUT_LIMIT, 10) || DEFAULT_OUTPUT_LIMIT;
+// Per-command output caps come from each command profile's successLimit /
+// failureLimit. Set BAHULAM_OUTPUT_LIMIT to override the cap for every
+// command type (e.g. 0 disables truncation, or a custom char budget).
+const ENV_OUTPUT_LIMIT = process.env.BAHULAM_OUTPUT_LIMIT;
+const HAS_ENV_LIMIT = ENV_OUTPUT_LIMIT !== undefined && ENV_OUTPUT_LIMIT !== '';
+function resolveLimit(success, profile) {
+  if (HAS_ENV_LIMIT) {
+    const n = Number.parseInt(ENV_OUTPUT_LIMIT, 10);
+    if (Number.isFinite(n)) return n;
+  }
+  return success ? profile.successLimit : profile.failureLimit;
+}
 
 const COMMAND_PROFILES = {
     install: {
@@ -108,7 +116,7 @@ export function filterOutput(output, command, success = true) {
 
     const type = detectCommandType(command);
     const profile = COMMAND_PROFILES[type];
-    const limit = GLOBAL_OUTPUT_LIMIT || (success ? profile.successLimit : profile.failureLimit);
+    const limit = resolveLimit(success, profile);
     const lines = output.split('\n');
     const originalLines = lines.length;
 
