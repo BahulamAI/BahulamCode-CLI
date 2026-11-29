@@ -158,7 +158,15 @@ function scoreMessage(message, index, total, preserve) {
   return { score, reasons, tools, text };
 }
 
-export function distillMessages(messages = [], { preserve = 10, sigma = 1.5, maxLines = 180 } = {}) {
+export function distillMessages(messages = [], {
+  preserve = 10, sigma = 1.5, maxLines = null,
+  fullRowCap = null, structuredRowCap = null,
+} = {}) {
+  // Shipped defaults; each overridable via env so tune without editing code.
+  const env = process.env;
+  maxLines ??= Number.parseInt(env.BAHULAM_SUMMARIZE_MAX_LINES || '240', 10);
+  fullRowCap ??= Number.parseInt(env.BAHULAM_SUMMARIZE_FULL_ROW_CHARS || '1200', 10);
+  structuredRowCap ??= Number.parseInt(env.BAHULAM_SUMMARIZE_ROW_CHARS || '600', 10);
   const rows = (Array.isArray(messages) ? messages : []).filter(Boolean);
   if (!rows.length) return null;
   const scored = rows.map((message, index) => scoreMessage(message, index, rows.length, preserve));
@@ -171,7 +179,7 @@ export function distillMessages(messages = [], { preserve = 10, sigma = 1.5, max
     const action = forced || row.score >= fullThreshold
       ? 'full'
       : row.score >= mean ? 'structured' : 'distilled';
-    const compact = row.text.replace(/\s+/g, ' ').trim().slice(0, action === 'full' ? 400 : 260);
+    const compact = row.text.replace(/\s+/g, ' ').trim().slice(0, action === 'full' ? fullRowCap : structuredRowCap);
     groups[action].push(`- ${action}: ${row.tools.length ? `tool=${row.tools.slice(0, 3).join(',')}; ` : ''}${rows[index]?.role || 'message'}: ${compact}`);
   });
   return [

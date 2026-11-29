@@ -9,6 +9,11 @@ import { resolveLintCommand } from './lint-resolver.mjs';
 
 // ── Command Classification ──────────────────────────────────
 
+// Shipped default output cap (chars) for all command types. Set BAHULAM_OUTPUT_LIMIT
+// to override (e.g. 0 disables truncation, or a custom cap).
+const DEFAULT_OUTPUT_LIMIT = 20000;
+const GLOBAL_OUTPUT_LIMIT = Number.parseInt(process.env.BAHULAM_OUTPUT_LIMIT, 10) || DEFAULT_OUTPUT_LIMIT;
+
 const COMMAND_PROFILES = {
     install: {
         patterns: [/pip install/i, /npm install/i, /yarn add/i, /pnpm add/i, /cargo add/i, /go get/i, /brew install/i, /apt install/i],
@@ -103,7 +108,7 @@ export function filterOutput(output, command, success = true) {
 
     const type = detectCommandType(command);
     const profile = COMMAND_PROFILES[type];
-    const limit = success ? profile.successLimit : profile.failureLimit;
+    const limit = GLOBAL_OUTPUT_LIMIT || (success ? profile.successLimit : profile.failureLimit);
     const lines = output.split('\n');
     const originalLines = lines.length;
 
