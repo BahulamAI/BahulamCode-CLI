@@ -4588,6 +4588,7 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
           const rows = resumable.map(item => ({
             item,
             project: stripTerminalControls(item.project || '(unknown)').replace(/[\r\n\t]/g, ' '),
+            lastUsed: formatRelativeTime(item.updatedAt || item.startedAt) || '?',
             messages: String(item.messageCount),
             context: formatCtxTokens(Number(item.resumeSummary?.sourceMessageCount)
               ? projectedTokensForChoice('checkpoint-full', item.contextTokens || 0, { resumeSummary: item.resumeSummary })
@@ -4596,11 +4597,12 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
               ? ` · ${stripAnsi(formatResumeContextStatus(item)).trim()}` : '',
           }));
           const projectWidth = Math.max(...rows.map(row => visibleWidth(row.project)));
+          const lastWidth = Math.max(...rows.map(row => visibleWidth(row.lastUsed)));
           const messageWidth = Math.max(...rows.map(row => row.messages.length));
           const contextWidth = Math.max(...rows.map(row => visibleWidth(row.context)));
-          const choice = await rustTuiChoose('Resume a session', rows.map(({ item, project, messages, context, checkpoint }) => ({
+          const choice = await rustTuiChoose('Resume a session', rows.map(({ item, project, lastUsed, messages, context, checkpoint }) => ({
             value: item.sessionId,
-            label: `${project}${' '.repeat(projectWidth - visibleWidth(project))}  ${messages.padStart(messageWidth)} msgs  ${context.padStart(contextWidth)} ctx  ${oneLineInstruction(item.instruction, 1000)}${checkpoint}`,
+            label: `${project}${' '.repeat(projectWidth - visibleWidth(project))}  ${lastUsed.padEnd(lastWidth)}  ${messages.padStart(messageWidth)} msgs  ${context.padStart(contextWidth)} ctx  ${oneLineInstruction(item.instruction, 1000)}${checkpoint}`,
           })), 'Choose a saved transcript.');
           if (!choice) { process.stderr.write(`  ${c.dim('Cancelled.')}\n`); return; }
           picked = resumable.find(item => item.sessionId === choice) || null;
