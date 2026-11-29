@@ -51,6 +51,9 @@ const PROVIDER_ALIASES = new Map([
   ['grok', 'xai'],
   ['mistral', 'mistral'],
   ['mistralgateway', 'mistral'],
+  ['nvidia', 'nvidia'],
+  ['nvidiagateway', 'nvidia'],
+  ['nvidia_nim', 'nvidia'],
 ]);
 
 const PROVIDER_GUIDANCE = {
@@ -163,6 +166,14 @@ const PROVIDER_GUIDANCE = {
     lines: [
       'Check that your Mistral API key is saved and active.',
       'Verify the selected Mistral model is enabled and your account has quota.',
+      'If settings were just updated, run /login or restart the CLI so provider settings sync again.',
+    ],
+  },
+  nvidia: {
+    label: 'NVIDIA',
+    lines: [
+      'Check that your NVIDIA API key is saved and active.',
+      'Verify the selected NVIDIA NIM model is available for your key at build.nvidia.com.',
       'If settings were just updated, run /login or restart the CLI so provider settings sync again.',
     ],
   },

@@ -401,6 +401,12 @@ export class BahulamStreamClient {
 
         const url = `${this.baseUrl}/api/execute`;
         const body = { instruction, context };
+        // CLI BYOK provider keys: hoist to the top-level request field so they
+        // never enter context_payload / TaskState / session history server-side.
+        if (context && context.provider_secrets) {
+            body.provider_secrets = context.provider_secrets;
+            delete context.provider_secrets;
+        }
         if (messages && messages.length > 0) body.messages = messages;
         if (this.sessionId) body.session_id = this.sessionId;
         // Plugin tools with no owning agent are advertised as direct client_tools

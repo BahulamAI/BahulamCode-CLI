@@ -60,6 +60,7 @@ export class BahulamAuth {
             anthropicKey: this._config.anthropic_api_key || process.env.ANTHROPIC_API_KEY || null,
             openaiKey: this._config.openai_api_key || process.env.OPENAI_API_KEY || null,
             googleKey: this._config.google_api_key || process.env.GOOGLE_API_KEY || null,
+            nvidiaKey: this._config.nvidia_api_key || process.env.NVIDIA_API_KEY || null,
             backendUrl: resolveBackendUrl(),
             mode: this._config.mode || 'auto',
             gatewayType: this._config.gateway_type || 'openrouter',
@@ -136,6 +137,7 @@ export class BahulamAuth {
             azureopenai: 'azure_api_key',
             bedrock: 'aws_access_key',
             databricks: 'databricks_token',
+            nvidia: 'nvidia_api_key',
         };
         const field = keyMap[provider];
         if (!field) throw new Error(`Unknown provider: ${provider}`);
@@ -160,6 +162,11 @@ export class BahulamAuth {
     /** Save Google AI API key. */
     saveGoogleKey(key) {
         this.saveProviderKey('googleai', key);
+    }
+
+    /** Save NVIDIA API key. */
+    saveNvidiaKey(key) {
+        this.saveProviderKey('nvidia', key);
     }
 
     /** Sync settings from web backend and save locally. */

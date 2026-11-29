@@ -48,6 +48,7 @@ function normalizeSnapshotRow(row) {
     harness_validated: row.harnessValidated ?? row.harness_validated ?? false,
     cache_profile: row.cacheProfile ?? row.cache_profile ?? null,
     platform_access_tier: row.platformAccessTier ?? row.platform_access_tier ?? [],
+    byok_only: row.byokOnly ?? row.byok_only ?? false,
   };
 }
 

@@ -35,6 +35,7 @@ import { loadRemoteConfig } from '../commands/remote.mjs';
 import { resolveGatewayUrl } from './backend-url.mjs';
 import { DEFAULT_REASONING_MODEL } from '../config/model-defaults.mjs';
 import { applyModelSelection, resolveModelSelection } from './model-selection.mjs';
+import { buildProviderSecrets } from './provider-secrets.mjs';
 import { writeSessionMeta } from './event-log.mjs';
 import { daemonSessionDir } from './paths.mjs';
 import { publishSessionDirectory, markSessionClosed } from '../daemon/session-publisher.mjs';
@@ -359,6 +360,11 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
         fallbackModel: DEFAULT_REASONING_MODEL,
     });
     Object.assign(execContext, applyModelSelection({}, modelSelection));
+    const providerSecrets = buildProviderSecrets(creds);
+    if (Object.keys(providerSecrets).length) {
+        execContext.provider_secrets = providerSecrets;
+        execContext.model_route = 'byok';
+    }
 
     let primaryToolCount = 0;
     let subAgentForwardedToolCount = 0;

@@ -69,6 +69,7 @@ import {
 } from '../state/verbosity.mjs';
 import { persistProjectArtifacts } from '../core/project-artifacts.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
+import { buildProviderSecrets } from '../core/provider-secrets.mjs';
 import { ApprovalManager } from '../core/approval.mjs';
 import * as telemetry from '../telemetry/index.mjs';
 import { resolveBackendUrl, resolveGatewayUrl } from '../core/backend-url.mjs';
@@ -3535,7 +3536,13 @@ async function prepareDirectAgentRunContext(ctx, instruction = '') {
     modelRoute: session.routePreference,
     profileModels: { reasoning: session.model },
   });
-  return applyModelSelection(execContext, modelSelection);
+  applyModelSelection(execContext, modelSelection);
+  const providerSecrets = buildProviderSecrets(ctx?.auth?.loadCredentials?.());
+  if (Object.keys(providerSecrets).length) {
+    execContext.provider_secrets = providerSecrets;
+    execContext.model_route = 'byok';
+  }
+  return execContext;
 }
 
 function makeDispatchContext(ctx) {

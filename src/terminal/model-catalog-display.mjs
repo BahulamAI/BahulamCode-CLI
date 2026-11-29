@@ -75,6 +75,7 @@ export function modelMatchesTextFilter(model, query) {
     model?.supports_reasoning ? 'reasoning' : '',
     isFreeModel(model) ? 'free' : '',
     model?.harness_validated ? 'curated' : '',
+    model?.byok_only ? 'byok' : '',
   ].filter(Boolean).join(' ').toLowerCase();
   return tokens.every(token => haystack.includes(token));
 }
@@ -141,6 +142,7 @@ export function cacheProfileLabel(value) {
 
 export function modelCreditBadge(model, byok = false) {
   if (byok) return isFreeModel(model) ? 'Provider free' : '';
+  if (model?.byok_only) return 'BYOK required';
   const billing = model?.coding_billing;
   if (billing?.included_with_subscription ?? isSubscriptionIncluded(model?.id)) {
     return 'Included · paid subscription';

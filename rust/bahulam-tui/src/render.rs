@@ -1656,22 +1656,17 @@ pub fn draw_with_view(
     }
     if let Some(interaction) = &model.interaction {
         let width = area.width.saturating_sub(2).clamp(1, 88);
-        let height = (interaction.options.len().min(12) as u16 + 6)
-            .min(area.height.saturating_sub(2))
-            .max(1);
+        let mut lines = interaction_heading(
+            &interaction.title,
+            &interaction.message,
+            width.saturating_sub(2) as usize,
+            p,
+        );
+        let height = (lines.len() + interaction.options.len().min(12) + 3)
+            .min(area.height.saturating_sub(2) as usize)
+            .max(1) as u16;
         let popup = centered_rect(width, height, area);
         frame.render_widget(ratatui::widgets::Clear, popup);
-        let mut lines = vec![Line::from(Span::styled(
-            safe_text(&interaction.title),
-            Style::default().fg(p.heading).add_modifier(Modifier::BOLD),
-        ))];
-        if !interaction.message.is_empty() {
-            lines.push(Line::from(Span::styled(
-                safe_text(&interaction.message),
-                Style::default().fg(p.muted),
-            )));
-        }
-        lines.push(Line::from(""));
         if interaction.editing {
             let layout =
                 PromptLayout::new(&interaction.free_text, width.saturating_sub(2) as usize);
@@ -1778,6 +1773,32 @@ pub fn draw_with_view(
             popup,
         );
     }
+}
+
+/// Wrap explicit question lines before measuring the modal, so answer choices
+/// start below the complete question rather than overwriting its continuation.
+fn interaction_heading(title: &str, message: &str, width: usize, p: Palette) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (text, style) in [
+        (
+            title,
+            Style::default().fg(p.heading).add_modifier(Modifier::BOLD),
+        ),
+        (message, Style::default().fg(p.muted)),
+    ] {
+        if text.is_empty() {
+            continue;
+        }
+        for line in text.split('\n') {
+            lines.extend(
+                wrap_text(&safe_text(line), width, false)
+                    .into_iter()
+                    .map(|row| Line::styled(row, style)),
+            );
+        }
+    }
+    lines.push(Line::from(""));
+    lines
 }
 
 /// Render completion above the composer so it cannot be clipped by the one-row input.
@@ -3519,6 +3540,41 @@ fn inline_markdown(input: &str, p: Palette) -> Vec<Span<'static>> {
 mod row_measurement_tests {
     use super::*;
     use crate::model::Card;
+
+    #[test]
+    fn question_heading_wraps_without_losing_words_on_resize() {
+        let p = resolved_palette("dark", "truecolor", &serde_json::Value::Null);
+        let title = "Should we update the existing project or create a separate implementation?";
+        let message =
+            "Keep the existing settings.\nInclude 日本語 and emoji 🙂 in the explanation.";
+        for width in [24, 40, 86] {
+            let rows = interaction_heading(title, message, width, p);
+            let text: Vec<String> = rows
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect();
+            assert!(text
+                .iter()
+                .all(|line| UnicodeWidthStr::width(line.as_str()) <= width));
+            let expected = format!("{title} {message}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(
+                text.join(" ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                expected
+            );
+            assert_eq!(text.last().unwrap(), "");
+        }
+    }
 
     #[test]
     fn markdown_cache_preserves_fence_state_diff_mode_and_palette() {
