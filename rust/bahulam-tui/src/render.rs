@@ -2664,6 +2664,8 @@ fn card_lines_with_preview(
         ""
     } else if is_assistant && card.status == "streaming" {
         "responding"
+    } else if is_user && card.status == "queued" {
+        "queued"
     } else if is_assistant || is_user {
         ""
     } else {

@@ -1,6 +1,9 @@
 use crate::protocol::{EventEnvelope, EVENT_TYPES};
 use serde_json::Value;
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
 
 #[derive(Debug, Clone, Hash)]
 pub struct Card {
@@ -69,7 +72,7 @@ impl Card {
     }
 
     pub fn visible_in_transcript(&self, agent: &str) -> bool {
-        self.title != "Thinking" && self.belongs_to(agent)
+        self.belongs_to(agent)
     }
 
     pub fn is_message(&self) -> bool {
@@ -209,7 +212,7 @@ pub struct Model {
     pub turn_recap: Option<String>,
     pub copy_confirmed: bool,
     pub selecting_text: bool,
-    queued_prompts: usize,
+    queued_prompts: VecDeque<usize>,
     pub warnings: Vec<String>,
     pub approval: Option<Approval>,
     pub command_catalog: Vec<(String, String)>,
@@ -551,14 +554,20 @@ impl Model {
     }
 
     // Presentation acknowledgement only: Node remains the instruction queue owner.
+    // Echo the follow-up into the transcript immediately (status "queued") so the
+    // user sees their submitted instruction before the agent finishes the current
+    // tool call. When the real "turn_started" arrives, the same card is reused.
     pub fn queue_prompt(&mut self, prompt: &str) {
-        if !prompt.trim().is_empty() && !prompt.trim_start().starts_with('/') {
-            self.queued_prompts += 1;
+        if prompt.trim().is_empty() || prompt.trim_start().starts_with('/') {
+            return;
         }
+        let index = self.card("main", "Prompt", prompt.to_owned(), "queued");
+        self.queued_prompts.push_back(index);
+        self.touch_view_from(index);
     }
 
     pub fn pending_prompt_count(&self) -> usize {
-        self.queued_prompts
+        self.queued_prompts.len()
     }
 
     pub fn enforce_retention(&mut self, budget: usize) -> std::io::Result<()> {
@@ -606,6 +615,11 @@ impl Model {
     }
     pub fn touch_view(&mut self) {
         self.touch_view_from(0);
+    }
+    /// Pop the earliest queued follow-up. Called when its "turn_started" is
+    /// acknowledged by Node so the echo can be reused rather than duplicated.
+    pub fn take_queued_prompt(&mut self) -> Option<usize> {
+        self.queued_prompts.pop_front()
     }
     pub fn touch_view_from(&mut self, index: usize) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -779,6 +793,9 @@ impl Model {
                 self.cost_known = false;
                 self.context_known = false;
                 self.cards.clear();
+                // Card indices are meaningless after a full replacement; queued
+                // follow-up echoes are replaced by the snapshot's own items.
+                self.queued_prompts.clear();
                 self.archive = None;
                 self.agents.clear();
                 self.agents_open = false;
@@ -794,7 +811,7 @@ impl Model {
                 self.progress.clear();
                 self.approvals.clear();
                 if self.session != event.session_id {
-                    self.queued_prompts = 0;
+                    self.queued_prompts.clear();
                     self.approval = None;
                     self.interaction = None;
                 }
@@ -1223,9 +1240,26 @@ impl Model {
                 if !self.replaying_history && agent == "main" {
                     // Node drains its serial queue in order. Display text may be
                     // redacted or attachment-expanded, so never match by bytes.
-                    self.queued_prompts = self.queued_prompts.saturating_sub(1);
+                    // Reuse the queued echo card when one exists; otherwise create
+                    // a fresh Prompt card (e.g. history replay or direct prompt).
+                    let reused = self.take_queued_prompt().is_some_and(|queued| {
+                        if let Some(card) = self.cards.get_mut(queued) {
+                            card.status = "sent".into();
+                            card.body = prompt.clone();
+                            card.detail = Some(prompt.clone());
+                            self.turn_starts.insert(message_key.clone(), queued);
+                            self.touch_view_from(queued);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !reused {
+                        self.card(agent, "Prompt", prompt, "sent");
+                    }
+                } else {
+                    self.card(agent, "Prompt", prompt, "sent");
                 }
-                self.card(agent, "Prompt", prompt, "sent");
             }
             "thinking_delta" => {
                 let progress_key = format!("{message_key}/thinking");
@@ -1776,17 +1810,25 @@ impl Model {
                 }
             }
             "notice" if text(data, "source") == "followup_held" => {
-                self.queued_prompts = 0;
+                // Mark the echoed follow-ups as cancelled so they stop looking
+                // pending; the composer hint explains the interruption.
+                while let Some(index) = self.queued_prompts.pop_front() {
+                    if let Some(card) = self.cards.get_mut(index) {
+                        card.status = "cancelled".into();
+                    }
+                }
                 self.set_composer_hint("Follow-ups held after interruption · review /history");
             }
             "notice" if text(data, "source") == "followup_save_failed" => {
-                self.queued_prompts = self.queued_prompts.saturating_sub(1);
-                self.card(
-                    agent,
-                    "Follow-up could not be saved",
-                    format!("{}\n{}", text(data, "cause"), text(data, "next_step")),
-                    "error",
-                );
+                let detail = format!("{}\n{}", text(data, "cause"), text(data, "next_step"));
+                if let Some(index) = self.queued_prompts.pop_back() {
+                    let card = &mut self.cards[index];
+                    card.status = "error".into();
+                    card.title = "Follow-up could not be saved".into();
+                    card.body = detail;
+                } else {
+                    self.card(agent, "Follow-up could not be saved", detail, "error");
+                }
             }
             "notice"
                 if text(data, "source") == "status"
@@ -1794,9 +1836,25 @@ impl Model {
             "notice" if text(data, "source") == "followup_applied" => {
                 self.finish_message_segment(&message_key);
                 self.finish_thinking_segment(&message_key);
-                self.queued_prompts = self.queued_prompts.saturating_sub(1);
-                let index = self.card(agent, "Prompt", text(data, "cause"), "sent");
-                self.cards[index].payload_ref = event.payload_ref.clone();
+                // The applied follow-up was echoed at submit time; flip the echo
+                // to "sent" instead of duplicating a new Prompt card. The
+                // instruction arrives as data.text (repl.mjs followup_applied).
+                let mut instruction = text(data, "text");
+                if instruction.is_empty() {
+                    instruction = text(data, "cause");
+                }
+                if let Some(index) = self.queued_prompts.pop_front() {
+                    if let Some(card) = self.cards.get_mut(index) {
+                        card.status = "sent".into();
+                        if !instruction.is_empty() {
+                            card.body = instruction.clone();
+                        }
+                        card.detail = Some(card.body.clone());
+                    }
+                } else if !instruction.is_empty() {
+                    let index = self.card(agent, "Prompt", instruction, "sent");
+                    self.cards[index].payload_ref = event.payload_ref.clone();
+                }
             }
             "notice"
                 if matches!(

@@ -1291,8 +1291,11 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
             .unwrap();
         assert!(rows[answer - 1].contains("────") || rows[answer - 1].contains("----"));
         assert!(!text.contains("Processing (iteration"));
-        assert!(!text.contains("Thinking"));
-        assert!(!text.contains("Actual reasoning"));
+        // Thinking is reachable in the transcript (chronologically above the
+        // reply), not hidden: the user asked to move thinking above the message.
+        assert!(text.contains("Thinking"));
+        assert!(text.contains("Actual reasoning continues."));
+        assert!(text.find("Actual reasoning").unwrap() < text.find("Final answer").unwrap());
         assert!(text.find("read_file").unwrap() < text.find("Final answer").unwrap());
     }
 }
@@ -1544,7 +1547,9 @@ fn checks_and_thinking_render_and_expand_in_both_rust_views() {
                     .map(|cell| cell.symbol())
                     .collect::<String>();
                 if kind == "thinking_delta" && !details {
-                    assert!(!text.contains("THINKING_FIRST"));
+                    // Thinking is drawn in the transcript (chronologically
+                    // before the message) with the live "Thinking…" status.
+                    assert!(text.contains("THINKING_FIRST"));
                     let buffer = terminal.backend().buffer();
                     let status_row: String = buffer
                         .content
@@ -2038,37 +2043,65 @@ fn job_state_and_tool_timers_are_live_only_and_stop_with_the_turn() {
 }
 
 #[test]
-fn queued_followups_do_not_reorder_history_or_acknowledge_historical_turns() {
+fn queued_followups_echo_immediately_reuse_on_turn_started_and_survive_session_reset() {
     let mut model = Model::default();
     model
         .apply(&event(1, "turn_started", "main", json!({"text":"first"})))
         .unwrap();
+    // The assistant reply card exists (streaming) before the follow-ups are
+    // submitted — mirrors the live protocol where text_delta precedes the
+    // user's mid-turn follow-up.
+    model
+        .apply(&event(2, "text_delta", "main", json!({"chunk":"first "})))
+        .unwrap();
+    assert_eq!(model.cards.len(), 2);
     model.queue_prompt("next");
     model.queue_prompt("next");
     model.queue_prompt("/help");
+    // Slash commands are excluded from the queue.
     assert_eq!(model.pending_prompt_count(), 2);
-    assert!(!model.cards.iter().any(|card| card.body == "next"));
+    // The submitted follow-ups are echoed into the transcript immediately
+    // as "queued" Prompt cards — the user sees them before delivery.
+    let queued: Vec<_> = model
+        .cards
+        .iter()
+        .filter(|card| card.title == "Prompt" && card.status == "queued")
+        .collect();
+    assert_eq!(queued.len(), 2);
+    assert!(queued.iter().all(|card| card.body == "next"));
+    // The final answer completes the existing streaming card (not appended
+    // after the echoes).
     model
         .apply(&event(
-            2,
+            3,
             "message_end",
             "main",
             json!({"text":"first final"}),
         ))
         .unwrap();
     model
-        .apply(&event(3, "turn_started", "worker", json!({"text":"next"})))
+        .apply(&event(4, "turn_started", "worker", json!({"text":"next"})))
         .unwrap();
+    // A worker turn is not the main prompt queue's consumer.
     assert_eq!(model.pending_prompt_count(), 2);
     model
         .apply(&event(
-            4,
+            5,
             "turn_started",
             "main",
             json!({"text":"next (host-normalized)"}),
         ))
         .unwrap();
+    // The echoed card is reused (status → sent), no duplicate Prompt appears.
     assert_eq!(model.pending_prompt_count(), 1);
+    let sent: Vec<_> = model
+        .cards
+        .iter()
+        .filter(|card| card.agent == "main" && card.title == "Prompt" && card.status == "sent")
+        .collect();
+    assert_eq!(sent.len(), 2, "first prompt + reused follow-up echo");
+    assert_eq!(sent[1].body, "next (host-normalized)");
+    // The follow-up echo sits below the in-flight reply it interrupted.
     let final_pos = model
         .cards
         .iter()
@@ -2080,15 +2113,8 @@ fn queued_followups_do_not_reorder_history_or_acknowledge_historical_turns() {
         .position(|card| card.body == "next (host-normalized)")
         .unwrap();
     assert!(final_pos < prompt_pos);
-    model.apply(&event(0, "transcript_snapshot", "main", json!({"replace":true,"mode":"full","items":[
-        {"kind":"event","event":{"type":"turn_started","turn_id":"old","data":{"text":"next"}}}
-    ]}))).unwrap();
-    assert_eq!(model.pending_prompt_count(), 1);
-    model
-        .apply(&event(5, "turn_started", "main", json!({"text":"next"})))
-        .unwrap();
-    assert_eq!(model.pending_prompt_count(), 0);
-    model.queue_prompt("not in another session");
+    // A full transcript replacement clears queued echoes (their indices die
+    // with the cards they referenced).
     let mut replacement = event(
         0,
         "transcript_snapshot",
@@ -2098,6 +2124,8 @@ fn queued_followups_do_not_reorder_history_or_acknowledge_historical_turns() {
     replacement.session_id = "another-session".into();
     model.apply(&replacement).unwrap();
     assert_eq!(model.pending_prompt_count(), 0);
+    model.queue_prompt("after reset");
+    assert_eq!(model.pending_prompt_count(), 1);
 }
 
 #[test]
