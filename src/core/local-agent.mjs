@@ -361,7 +361,11 @@ export class LocalAgent {
         this.stagnationDetection = stagnationDetection;
         this.stagnationThreshold = stagnationThreshold;
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
-        this.summarizerModel = summarizerModel || process.env.BAHULAM_SUMMARIZE_MODEL || process.env.BAHULAM_CHAT_SUMMARIZER_MODEL || this.model;
+        this.summarizerModel = summarizerModel
+            || process.env.BAHULAM_SUMMARIZE_MODEL
+            || process.env.BAHULAM_CHAT_SUMMARIZER_MODEL
+            || process.env.OPENAI_SUMMARY_MODEL
+            || this.model;
         this._cancelled = false;
         this._requestSequence = 0;
         this._pendingInterventions = [];
@@ -758,10 +762,16 @@ export class LocalAgent {
     }
 
     async _callOpenRouter(systemPrompt, messages, tools, modelOverride = this.model) {
-        // OpenRouter requires provider prefix (e.g. anthropic/claude-sonnet-4-20250514)
+        // OpenRouter requires provider prefix (e.g. anthropic/claude-sonnet-4-20250514).
+        // The canonical summarizer env is a BARE id (gpt-5-mini) because the
+        // local bahulam-gateway accepts (and expands) the short alias while
+        // rejecting prefixed ids. Direct mode talks to OpenRouter, which needs
+        // the provider prefix — so restore it here for known bare families.
         let model = modelOverride;
         if (model.startsWith('claude') && !model.includes('/')) {
             model = `anthropic/${model}`;
+        } else if (model && !model.includes('/') && /^(gpt|o[1-9])/i.test(model)) {
+            model = `openai/${model}`;
         }
 
         // PRD-071 Phase 2 — for anthropic/* models we need explicit cache_control
@@ -789,6 +799,14 @@ export class LocalAgent {
             'Content-Type': 'application/json',
             'X-Request-ID': this._nextRequestId(),
         };
+        // Pin provider sticky routing to this session. OpenRouter hashes the
+        // first system + first non-system message as the routing key; after a
+        // context reduction (summarizer) collapses history, that hash changes
+        // and the provider can bounce — evicting the warm cache. An explicit
+        // x-session-id overrides the hash so multi-turn collapses keep the
+        // same provider and keep hitting the prefix cache. (OR docs:
+        // "recommended for multi-turn agentic workflows".)
+        if (this.sessionId) headers['x-session-id'] = this.sessionId;
         // OpenRouter forwards `anthropic-beta` to Anthropic upstreams.
         if (isAnthropic) headers['anthropic-beta'] = ANTHROPIC_BETA_HEADER;
 

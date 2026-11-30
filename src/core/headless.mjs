@@ -270,6 +270,14 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
                 toolExecutor,
                 verbose,
                 cwd: process.cwd(),
+                // Direct mode still gets a stable session id so _callOpenRouter
+                // can send x-session-id. Without it OpenRouter's sticky-provider
+                // hash changes after a context reduction (summarizer) rewrites
+                // history, the provider can bounce, and the warm prefix cache is
+                // evicted — which in turn makes the summarizer hop fail and
+                // re-run every turn ("Summary skipped — Existing context
+                // retained").
+                sessionId: localSessionId,
                 // No maxTurns here either — see the --local branch above.
                 extraToolSchemas: pluginSchemas,
             }).execute(instr, ctx),

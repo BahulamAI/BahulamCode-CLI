@@ -24,10 +24,15 @@ export function normalizeUsage(usage) {
         output_tokens: output,
         cache_read_input_tokens: usage.cache_read_input_tokens
             ?? usage.cache_read_tokens
+            ?? usage.prompt_cache_hit_tokens
             ?? promptDetails.cached_tokens
+            ?? promptDetails.prompt_cache_hit_tokens
             ?? 0,
         cache_creation_input_tokens: usage.cache_creation_input_tokens
             ?? usage.cache_creation_tokens
+            ?? usage.prompt_cache_miss_tokens
+            ?? promptDetails.cache_write_tokens
+            ?? promptDetails.prompt_cache_miss_tokens
             ?? 0,
     };
 }
