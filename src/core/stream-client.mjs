@@ -729,10 +729,17 @@ export class BahulamStreamClient {
                 base_delay_ms: delayMs,
                 delay_ms: waitMs,
             });
-            yield {
-                type: EVENT_TYPES.RECONNECTING,
-                data: { task_id: taskId, after, attempt, delay_ms: waitMs },
-            };
+            // Announce the connection loss once. Subsequent backoff attempts
+            // stay silent — the Rust TUI paints a notice card per event, so
+            // one-per-attempt turned a 5-min reconnect budget into a spam of
+            // "• reconnecting" cards. `reconnected` / `reconnect_failed`
+            // still fire, and telemetry keeps the full attempt history.
+            if (attempt === 1) {
+                yield {
+                    type: EVENT_TYPES.RECONNECTING,
+                    data: { task_id: taskId, after, attempt, delay_ms: waitMs },
+                };
+            }
             await sleep(waitMs);
             try {
                 const url = `${this.baseUrl}/api/execute/${encodeURIComponent(taskId)}/events?after=${encodeURIComponent(after)}`;
