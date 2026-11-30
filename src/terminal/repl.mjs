@@ -26,6 +26,7 @@ import { c, progressBar, spinner, inPlace, renderMarkdown, renderDiff, formatEla
 import { calculateCost, formatCostValue, formatTokens, costToCredits, formatCredits, isSubscriptionIncluded } from '../core/pricing.mjs';
 import { BahulamStreamClient, EVENT_TYPES } from '../core/stream-client.mjs';
 import { LocalAgent, toOpenAIMessage } from '../core/local-agent.mjs';
+import { collapseMessages } from '../core/context-reduction.mjs';
 import { AgentHistoryTurnBuilder } from '../core/agent-history.mjs';
 import { JsonlWriter } from '../core/jsonl-writer.mjs';
 import { tapSseEvent, registerBroadcaster, readTransientPayload } from '../daemon/event-tap.mjs';
@@ -7325,6 +7326,17 @@ export async function startTerminalRepl() {
           // LocalAgent has already replaced session.agentHistory through this boundary.
           agentTurnHistory = new AgentHistoryTurnBuilder();
           localHistoryCheckpoint = true;
+        } else if (event.type === 'summarize' && runtimeMode === 'remote' && event.data?.summary) {
+          // Remote mode: the backend reduced its own copy of history but,
+          // until now, only ever told us a 120-char preview — our own
+          // session.agentHistory kept growing forever regardless, so every
+          // future turn re-sent (and the backend re-summarized) the same
+          // ever-growing payload. Apply the same collapse locally so what
+          // we send next turn actually shrinks too.
+          const collapsed = collapseMessages(
+            session.agentHistory, event.data.summary, event.data.kept_recent || 10,
+          );
+          session.agentHistory.splice(0, session.agentHistory.length, ...collapsed);
         }
 
         if (event.type === 'content_partial') {

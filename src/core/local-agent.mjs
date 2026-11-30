@@ -416,13 +416,34 @@ export class LocalAgent {
         }
 
         const tools = this._buildToolDefs();
-        const systemPrompt = this._buildSystemPrompt(context, retrievedContext);
+        // The system prompt must stay byte-identical across turns — it is the
+        // HEAD of the cacheable prefix (system + tools + prior history), and
+        // any change (e.g. a different BM25 snippet or score) evicts the whole
+        // prefix cache on the next user message. Per-instruction retrieval is
+        // therefore injected as a fresh user message BELOW, after the prefix.
+        const systemPrompt = this._buildSystemPrompt(context);
         // Keep the same turn contract as BahulamStreamClient. The REPL owns
         // the canonical agent history and passes it here when the npm-owned
         // local/direct transports are selected.
         const messages = Array.isArray(priorHistory)
             ? priorHistory.map(message => ({ ...message }))
             : [];
+        if (retrievedContext.length > 0) {
+            messages.push({
+                role: 'user',
+                content: [
+                    '== RELEVANT CODE CONTEXT (from project index) ==',
+                    ...retrievedContext.flatMap(chunk => [
+                        `--- ${chunk.id} (score: ${chunk.score.toFixed(2)}) ---`,
+                        String(chunk.text ?? ''),
+                        '',
+                    ]),
+                    '== END CONTEXT ==',
+                    '',
+                    'Use the above context to understand the codebase. Use read_file for exact source.',
+                ].join('\n'),
+            });
+        }
         const lastMessage = messages[messages.length - 1];
         if (lastMessage?.role !== 'user' || lastMessage.content !== instruction) {
             messages.push({ role: 'user', content: instruction });
@@ -643,7 +664,14 @@ export class LocalAgent {
             return this._callGateway(systemPrompt, messages, tools, modelOverride);
         }
 
-        const isClaude = this.model.startsWith('claude') || this.model.startsWith('anthropic/claude');
+        // Route by modelOverride (not this.model) — a summarizer call can
+        // target a different model/provider than the main reasoning model.
+        const isOpenAI = !modelOverride.includes('/') && /^(gpt|o[1-9])/i.test(modelOverride);
+        if (isOpenAI && process.env.OPENAI_API_KEY) {
+            return this._callOpenAI(systemPrompt, messages, tools, modelOverride);
+        }
+
+        const isClaude = modelOverride.startsWith('claude') || modelOverride.startsWith('anthropic/claude');
 
         // Use Anthropic direct API only for Claude models when we have an Anthropic key
         if (isClaude && this.apiKey && this.apiKey.startsWith('sk-ant-')) {
@@ -759,6 +787,50 @@ export class LocalAgent {
         }
         const data = await resp.json();
         return { content: data.content || [], stopReason: data.stop_reason, usage: data.usage || null };
+    }
+
+    async _callOpenAI(systemPrompt, messages, tools, modelOverride = this.model) {
+        const base = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+        const oaMessages = [
+            { role: 'system', content: systemPrompt },
+            ...messages.flatMap(toOpenAIMessage),
+        ];
+        const resp = await fetchWithRetry(`${base}/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                model: modelOverride,
+                messages: oaMessages,
+                tools: tools.length > 0 ? tools.map(toOpenAITool) : undefined,
+            }),
+        });
+        if (!resp.ok) {
+            const text = await resp.text().catch(() => '');
+            throw new RequestError(providerErrorMessage(resp.status, text), {
+                status: resp.status,
+                code: `openai_http_${resp.status}`,
+                retryable: false,
+            });
+        }
+        const data = await resp.json();
+        const failure = completionFailure(data);
+        if (failure) throw new RequestError(failure.message, { status: failure.status });
+        const choice = data.choices?.[0];
+        const content = [];
+        if (choice?.message?.content) content.push({ type: 'text', text: choice.message.content });
+        if (choice?.message?.tool_calls) {
+            for (const tc of choice.message.tool_calls) {
+                content.push({ type: 'tool_use', id: tc.id, name: tc.function.name, input: JSON.parse(tc.function.arguments || '{}') });
+            }
+        }
+        return {
+            content,
+            stopReason: choice?.finish_reason === 'stop' ? 'end_turn' : 'tool_use',
+            usage: normalizeUsage(data.usage),
+        };
     }
 
     async _callOpenRouter(systemPrompt, messages, tools, modelOverride = this.model) {
@@ -983,7 +1055,10 @@ export class LocalAgent {
         return extras.length ? [...TOOL_SCHEMAS, ...extras] : TOOL_SCHEMAS;
     }
 
-    _buildSystemPrompt(context, retrievedContext = null) {
+    _buildSystemPrompt(context, _retrievedContext = null) {
+        // NOTE: the per-turn BM25 retrieval is intentionally NOT part of the
+        // system prompt — execute() appends it as a user message so the
+        // system prompt (cache prefix head) stays byte-stable across turns.
         if (this.systemPromptOverride) {
             return [this.systemPromptOverride, CLI_INFO_PROMPT, context.project_context?.prompt_block].filter(Boolean).join('\n\n');
         }
@@ -1000,19 +1075,6 @@ export class LocalAgent {
         if (context.cwd) parts.push(`Working directory: ${context.cwd}`);
         if (context.project_context?.prompt_block) parts.push(context.project_context.prompt_block);
         if (context.gitBranch) parts.push(`Git branch: ${context.gitBranch}`);
-
-        if (retrievedContext && retrievedContext.length > 0) {
-            parts.push('');
-            parts.push('== RELEVANT CODE CONTEXT (from project index) ==');
-            for (const chunk of retrievedContext) {
-                parts.push(`--- ${chunk.id} (score: ${chunk.score.toFixed(2)}) ---`);
-                parts.push(chunk.text);
-                parts.push('');
-            }
-            parts.push('== END CONTEXT ==');
-            parts.push('');
-            parts.push('Use the above context to understand the codebase. Use read_file for exact source.');
-        }
 
         return parts.join('\n');
     }
