@@ -2658,9 +2658,14 @@ fn card_lines_with_preview(
     } else {
         &card.title
     };
-    let completed_tool =
-        card.is_foldable() && matches!(card.status.as_str(), "done" | "complete" | "ready");
-    let display_status = if completed_tool {
+    // A completed Thinking card already shows the ✓ state glyph. Rendering the
+    // literal "done" status text is redundant noise ("✓ Thinking done" on every
+    // turn and on every replayed session); the card and its reasoning stay in
+    // the transcript either way.
+    let is_completed = matches!(card.status.as_str(), "done" | "complete" | "ready");
+    let completed_tool = card.is_foldable() && is_completed;
+    let done_thinking = card.title == "Thinking" && is_completed;
+    let display_status = if completed_tool || done_thinking {
         ""
     } else if is_assistant && card.status == "streaming" {
         "responding"
