@@ -20,7 +20,16 @@ const ANSI_RESET = '\x1b[0m';
 // queue is active (cursor codes stripped) — that leaked one line per
 // spinner frame during resume summarization. queue.status() coalesces
 // and overwrites in place; inPlace stays as the no-queue fallback.
+//
+// Rust TUI: while a slash command runs, process.stderr.write is wrapped
+// by the Rust capture (repl.mjs screenWrite) which drains every write
+// into the command-result card. An inPlace spinner repaint is invisible
+// there anyway (the child owns the screen), so suppress the whole
+// transient line instead of leaking one frame per tick into the card.
+let transientSuppressed = false;
+export function setTransientSuppressed(v) { transientSuppressed = !!v; }
 function transientLine(text) {
+  if (transientSuppressed) return;
   if (rqueue.isActive()) {
     if (text) rqueue.status(text);
     else rqueue.clearStatus();

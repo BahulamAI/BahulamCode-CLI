@@ -6457,12 +6457,20 @@ export async function startTerminalRepl() {
         const historyBeforeCommand = session.history;
         let ok = true;
         _rustTuiOutputCapture = capture;
+        // The /compact (and /resume) progress spinner repaints via
+        // transientLine → inPlace(). Under Rust TUI, stderr is captured
+        // into the command-result card, so every raw cursor-redraw frame
+        // would land as "display only" body text. The child owns the
+        // screen; suppress transient lines while capturing.
+        const { setTransientSuppressed } = await import('./repl-format.mjs');
+        setTransientSuppressed(true);
         try {
           await handleCommand(input, ctx);
         } catch (error) {
           ok = false;
           capture.output += `${capture.output ? '\n' : ''}${error?.message || String(error)}`;
         } finally {
+          setTransientSuppressed(false);
           _rustTuiOutputCapture = null;
         }
         const result = `${capture.output.trim()}${capture.truncated ? '\n… output truncated at 1 MiB' : ''}`;
