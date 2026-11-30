@@ -6075,6 +6075,10 @@ export async function startTerminalRepl() {
               _rustTuiInteractions?.cancel();
               _rustApprovalBridge?.cancel();
               streamClient?.cancel?.();
+              // Local/direct transports never create a stream client — the
+              // active executor is LocalAgent (activeLocalAgent). Without
+              // this, Esc/interrupt was a no-op for --local/--direct turns.
+              activeLocalAgent?.cancel?.();
               break;
             case 'background': {
               const toolId = String(data.tool_id || '').trim();

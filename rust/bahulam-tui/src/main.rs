@@ -1517,6 +1517,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         && !(key.code == KeyCode::Char('c')
                             && key.modifiers.contains(KeyModifiers::CONTROL)) => {}
                 Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+                    // Interrupt first while a turn is running. Esc must cancel
+                    // the live agent no matter which panel/card has focus;
+                    // the UI-dismiss arms below (detail, expansion, agent
+                    // filter, focus panel) would otherwise swallow the key and
+                    // the turn keeps running.
+                    KeyCode::Esc
+                        if stdio
+                            && model.lock().is_ok_and(|state| {
+                                state.agents.iter().any(|agent| agent.started_at.is_some())
+                            }) =>
+                    {
+                        write_command(&command_writer, serde_json::json!({"type":"interrupt"}))?;
+                    }
                     KeyCode::Char('b')
                         if stdio && key.modifiers.contains(KeyModifiers::CONTROL) =>
                     {
@@ -1660,9 +1673,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     // Live mode: Esc interrupts the running turn; it never
                     // tears down the screen. Ctrl+C twice exits the CLI.
-                    KeyCode::Esc if stdio => {
-                        write_command(&command_writer, serde_json::json!({"type":"interrupt"}))?;
-                    }
                     KeyCode::Esc => break,
                     KeyCode::Tab
                         if stdio

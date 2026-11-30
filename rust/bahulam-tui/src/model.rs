@@ -224,6 +224,10 @@ pub struct Model {
     // Card indices only: keep streamed segments in arrival order without copying text.
     message_segments: HashMap<String, Vec<usize>>,
     progress: HashMap<String, usize>,
+    // Ephemeral per-agent thinking line, rendered above the message area.
+    // Deliberately NOT stored as transcript cards: a Thinking card between
+    // every tool call read as noise. Cleared when the segment finishes.
+    pub thinking_text: HashMap<String, String>,
     approvals: HashMap<String, usize>,
     agent_reports: HashMap<String, usize>,
     turn_starts: HashMap<String, usize>,
@@ -527,13 +531,27 @@ impl Model {
     }
 
     pub fn thinking(&self, agent: &str) -> bool {
-        self.progress.values().any(|&index| {
-            let card = &self.cards[index];
-            card.title == "Thinking" && card.agent == agent && card.status == "streaming"
-        })
+        self.thinking_text.contains_key(agent)
+    }
+
+    pub fn thinking_line(&self, agent: &str) -> Option<&str> {
+        self.thinking_text
+            .get(agent)
+            .map(String::as_str)
+            .filter(|text| !text.trim().is_empty())
+    }
+
+    /// The ephemeral thinking progress line shown above the composer in live
+    /// mode. Replay keeps chronological Thinking cards instead.
+    pub fn live_thinking_line(&self) -> Option<&str> {
+        (!self.replaying_history)
+            .then(|| self.thinking_line("main"))
+            .flatten()
     }
 
     fn finish_thinking_segment(&mut self, key: &str) {
+        let agent_key = key.split('/').nth(2).unwrap_or(key);
+        self.thinking_text.remove(agent_key);
         if let Some(index) = self.progress.remove(&format!("{key}/thinking")) {
             self.cards[index].status = "done".into();
         }
@@ -809,6 +827,7 @@ impl Model {
                 self.messages.clear();
                 self.message_segments.clear();
                 self.progress.clear();
+                self.thinking_text.clear();
                 self.approvals.clear();
                 if self.session != event.session_id {
                     self.queued_prompts.clear();
@@ -1262,29 +1281,42 @@ impl Model {
                 }
             }
             "thinking_delta" => {
-                let progress_key = format!("{message_key}/thinking");
                 let chunk = text(data, "chunk");
                 let is_status = is_iteration_status(&chunk);
-                let index = if let Some(index) = self.progress.get(&progress_key) {
-                    *index
-                } else {
-                    self.finish_message_segment(&message_key);
-                    let index = self.card(
-                        agent,
-                        "Thinking",
-                        String::new(),
-                        if self.replaying_history {
-                            "done"
-                        } else {
-                            "streaming"
-                        },
-                    );
-                    self.progress.insert(progress_key, index);
-                    index
-                };
-                if !is_status {
-                    self.cards[index].body.push_str(&chunk);
-                    self.cards[index].payload_ref = event.payload_ref.clone();
+                if self.replaying_history {
+                    // Replay keeps chronological Thinking cards so a saved
+                    // session reads back the full reasoning trail.
+                    let progress_key = format!("{message_key}/thinking");
+                    let index = if let Some(index) = self.progress.get(&progress_key) {
+                        *index
+                    } else {
+                        self.finish_message_segment(&message_key);
+                        let index = self.card(agent, "Thinking", String::new(), "done");
+                        self.progress.insert(progress_key, index);
+                        index
+                    };
+                    if !is_status {
+                        self.cards[index].body.push_str(&chunk);
+                        self.cards[index].payload_ref = event.payload_ref.clone();
+                    }
+                } else if !is_status {
+                    // Live: one ephemeral progress line above the message area.
+                    // No Thinking cards — they pinged between every tool call.
+                    if !self.thinking_text.contains_key(agent) {
+                        self.finish_message_segment(&message_key);
+                    }
+                    let entry = self.thinking_text.entry(agent.to_owned()).or_default();
+                    entry.push_str(&chunk);
+                    // Bounded: the renderer ellipsizes to one line anyway.
+                    if entry.len() > 4096 {
+                        let keep = entry.len() - 2048;
+                        let start = entry
+                            .char_indices()
+                            .nth(keep)
+                            .map(|(i, _)| i)
+                            .unwrap_or(keep);
+                        entry.drain(..start);
+                    }
                 }
             }
             "test_result" => {
@@ -2128,6 +2160,9 @@ impl Model {
                     }
                     main.current_tool.clear();
                 }
+                // The ephemeral thinking line belongs to the turn; it must not
+                // survive into the next turn or a cancelled stream.
+                self.thinking_text.remove(agent);
                 // A terminal event must not leave tools or streamed text spinning forever.
                 let prefix = format!("{origin}/{turn}/{agent}/");
                 for (key, index) in &self.tools {

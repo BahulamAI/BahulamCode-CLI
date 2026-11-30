@@ -1226,11 +1226,14 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
         ("message_end", "main", json!({"text":"Final answer"})),
         ("turn_ended", "main", json!({"ok":true})),
     ];
-    for (index, (kind, agent, data)) in steps.into_iter().enumerate() {
+    for (index, (kind, agent, data)) in steps.iter().enumerate() {
         model
-            .apply(&event(index as i64 + 1, kind, agent, data))
+            .apply(&event(index as i64 + 1, kind, agent, data.clone()))
             .unwrap();
     }
+    // Live mode: thinking_delta no longer creates transcript cards — it
+    // streams into the ephemeral per-agent thinking line, then is cleared
+    // when the tool request or final message ends the segment.
     let main: Vec<_> = model
         .cards
         .iter()
@@ -1240,20 +1243,33 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
         main.iter()
             .map(|card| card.title.as_str())
             .collect::<Vec<_>>(),
-        ["Thinking", "read_file", "Thinking", "Assistant"]
+        ["read_file", "Assistant"]
     );
-    assert!(main[0].body.is_empty());
-    assert_eq!(main[2].body, "Actual reasoning continues.");
-    assert!(main[3].final_reply);
-    assert!(!main[..3].iter().any(|card| card.final_reply));
-    assert!(main.iter().all(|card| card.status == "done"));
+    assert!(main[1].final_reply);
+    assert!(!main[..1].iter().any(|card| card.final_reply));
+    assert!(!main.iter().any(|card| card.title == "Thinking"));
+    assert!(!model.thinking("main"));
+    assert_eq!(model.live_thinking_line(), None);
+    // Iteration-status frames never leak into the ephemeral line; only the
+    // reasoning text does.
+    let mut mid = Model::default();
+    for (index, (kind, agent, data)) in steps.iter().take(4).enumerate() {
+        mid.apply(&event(index as i64 + 1, kind, agent, data.clone()))
+            .unwrap();
+    }
+    for (index, (kind, agent, data)) in steps.iter().skip(4).take(5).enumerate() {
+        mid.apply(&event(10 + index as i64, kind, agent, data.clone()))
+            .unwrap();
+    }
+    assert!(mid.thinking("main"));
+    assert_eq!(mid.live_thinking_line(), Some("Actual reasoning continues."));
     for inline in [true, false] {
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal
             .draw(|frame| {
                 bahulam_tui::render::draw_with_view(
                     frame,
-                    &model,
+                    &mid,
                     0,
                     true,
                     "dark",
@@ -1271,13 +1287,6 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
                 )
             })
             .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
         let rows: Vec<String> = terminal
             .backend()
             .buffer()
@@ -1285,18 +1294,21 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
             .chunks(120)
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect();
-        let answer = rows
+        assert!(!rows.iter().any(|row| row.contains("Processing (iteration")));
+        // Reasoning renders on the ephemeral line above the composer, which
+        // sits below the read_file card in the transcript column. The final
+        // reply has not streamed yet in this mid-turn snapshot, so it must
+        // not be asserted on screen.
+        let reasoning = rows
             .iter()
-            .position(|row| row.contains("Final answer"))
+            .position(|row| row.contains("Actual reasoning continues."))
             .unwrap();
-        assert!(rows[answer - 1].contains("────") || rows[answer - 1].contains("----"));
-        assert!(!text.contains("Processing (iteration"));
-        // Thinking is reachable in the transcript (chronologically above the
-        // reply), not hidden: the user asked to move thinking above the message.
-        assert!(text.contains("Thinking"));
-        assert!(text.contains("Actual reasoning continues."));
-        assert!(text.find("Actual reasoning").unwrap() < text.find("Final answer").unwrap());
-        assert!(text.find("read_file").unwrap() < text.find("Final answer").unwrap());
+        let readfile = rows
+            .iter()
+            .position(|row| row.contains("read_file"))
+            .unwrap();
+        assert!(readfile < reasoning);
+        assert!(rows[reasoning].contains('◐'));
     }
 }
 
@@ -1318,12 +1330,15 @@ fn progress_thinking_checks_and_cancelled_tools_keep_full_details() {
             ))
             .unwrap();
     }
-    assert_eq!(model.cards.len(), 2);
-    assert!(model.cards[1].body.contains("thinking 101"));
-    assert!(model.cards[1].body.contains("thinking 110"));
+    // The reasoning stream lives in the ephemeral thinking line, not cards.
+    assert_eq!(model.cards.len(), 1);
+    assert_eq!(
+        model.live_thinking_line(),
+        Some("thinking 101\nthinking 102\nthinking 103\nthinking 104\nthinking 105\nthinking 106\nthinking 107\nthinking 108\nthinking 109\nthinking 110\n")
+    );
     model.apply(&event(111, "test_result", "main", json!({"name":"cargo test", "ok":false, "summary":"1 failed", "output":"full diagnostic"}))).unwrap();
-    assert_eq!(model.cards[2].status, "failed");
-    assert!(model.cards[2]
+    assert_eq!(model.cards[1].status, "failed");
+    assert!(model.cards[1]
         .detail
         .as_ref()
         .unwrap()
@@ -1361,9 +1376,10 @@ fn progress_thinking_checks_and_cancelled_tools_keep_full_details() {
         ))
         .unwrap();
     assert_eq!(model.status, "cancelled");
-    assert_eq!(model.cards[3].status, "cancelled");
-    assert_eq!(model.cards[1].status, "done"); // earlier phase finished before the check
-    assert_eq!(model.cards[4].status, "cancelled"); // only the active phase is cancelled
+    assert_eq!(model.cards[2].status, "cancelled");
+    assert_eq!(model.cards[1].status, "failed");
+    assert!(!model.thinking("main"));
+    assert_eq!(model.live_thinking_line(), None);
     assert!(model.agents[0].current_tool.is_empty());
 }
 

@@ -768,7 +768,9 @@ fn view_layout(area: Rect, input: &str, model: &Model) -> ViewLayout {
             } else {
                 6
             }),
-            Constraint::Length(u16::from(model.turn_recap.is_some())),
+            Constraint::Length(u16::from(
+                model.live_thinking_line().is_some() || model.turn_recap.is_some(),
+            )),
             Constraint::Length(prompt_height),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -802,7 +804,9 @@ fn inline_layout(area: Rect, input: &str, model: &Model) -> ViewLayout {
         Constraint::Length(0),
         Constraint::Min(3),
         Constraint::Length(agent_strip_height(area, model)),
-        Constraint::Length(u16::from(model.turn_recap.is_some())),
+        Constraint::Length(u16::from(
+            model.live_thinking_line().is_some() || model.turn_recap.is_some(),
+        )),
         Constraint::Length(prompt_height),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -1349,6 +1353,18 @@ pub fn draw_with_view(
             Paragraph::new(recap.as_str())
                 .style(Style::default().fg(p.muted))
                 .block(Block::default().padding(Padding::horizontal(1))),
+            rows[3],
+        );
+    } else if let Some(thinking) = model.live_thinking_line() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("◐ ", Style::default().fg(p.info)),
+                Span::styled(
+                    middle_ellipsis(thinking, rows[3].width.saturating_sub(4) as usize),
+                    Style::default().fg(p.muted),
+                ),
+            ]))
+            .block(Block::default().padding(Padding::horizontal(1))),
             rows[3],
         );
     }
