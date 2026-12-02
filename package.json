@@ -19,6 +19,8 @@
   ],
   "scripts": {
     "start": "node src/terminal/main.mjs",
+    "factory:setup": "BAHULAM_FACTORY_SETUP=1 node src/terminal/main.mjs factory init",
+    "factory:init": "BAHULAM_FACTORY_SETUP=1 node src/terminal/main.mjs factory init",
     "test": "node scripts/run-tests.mjs",
     "test:unit": "node scripts/run-tests.mjs --unit",
     "test:integration": "node scripts/run-tests.mjs --integration",

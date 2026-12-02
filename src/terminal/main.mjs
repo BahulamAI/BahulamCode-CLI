@@ -174,28 +174,31 @@ async function main() {
   }
 
   // ── Telemetry bootstrap ──
-  const _auth = new Auth();
-  const _creds = _auth.loadCredentials();
-  telemetry.configure(_creds.backendUrl, _creds.token);
+  // Factory runs are standalone-first (PRD-122 rev 3): never phone home.
+  if (process.env.BAHULAM_FACTORY_SETUP !== '1') {
+    const _auth = new Auth();
+    const _creds = _auth.loadCredentials();
+    telemetry.configure(_creds.backendUrl, _creds.token);
 
-  // Fire install_first_run on first ever CLI invocation
-  if (detectInstallFirstRun()) {
-    telemetry.track('install_first_run', { version: process.env.npm_package_version || '' });
-  }
-
-  // Check day7_return — fire once per install
-  const configDir_ = bahulamHome();
-  const installMarker_ = path.join(configDir_, '.install_marker');
-  const returnFiredPath_ = path.join(configDir_, '.return_fired');
-  try {
-    if (fs.existsSync(installMarker_) && !fs.existsSync(returnFiredPath_)) {
-      const installTime = parseInt(fs.readFileSync(installMarker_, 'utf-8').trim(), 10);
-      if (!isNaN(installTime) && Date.now() - installTime >= 7 * 24 * 60 * 60 * 1000) {
-        telemetry.track('day7_return', {});
-        fs.writeFileSync(returnFiredPath_, '1', { mode: 0o600 });
-      }
+    // Fire install_first_run on first ever CLI invocation
+    if (detectInstallFirstRun()) {
+      telemetry.track('install_first_run', { version: process.env.npm_package_version || '' });
     }
-  } catch {}
+
+    // Check day7_return — fire once per install
+    const configDir_ = bahulamHome();
+    const installMarker_ = path.join(configDir_, '.install_marker');
+    const returnFiredPath_ = path.join(configDir_, '.return_fired');
+    try {
+      if (fs.existsSync(installMarker_) && !fs.existsSync(returnFiredPath_)) {
+        const installTime = parseInt(fs.readFileSync(installMarker_, 'utf-8').trim(), 10);
+        if (!isNaN(installTime) && Date.now() - installTime >= 7 * 24 * 60 * 60 * 1000) {
+          telemetry.track('day7_return', {});
+          fs.writeFileSync(returnFiredPath_, '1', { mode: 0o600 });
+        }
+      }
+    } catch {}
+  }
 
   if (subcommand === 'dashboard') {
     // Try to open the live daemon's HTTP dashboard first
@@ -242,6 +245,12 @@ async function main() {
   if (subcommand === 'graph') {
     const { runGraphCommand } = await import('../graph/viewer.mjs');
     await runGraphCommand(subcommandArgs);
+    return;
+  }
+
+  if (subcommand === 'factory') {
+    const { runFactoryInit } = await import('../factory/index.mjs');
+    await runFactoryInit(subcommandArgs);
     return;
   }
 
@@ -369,6 +378,7 @@ async function main() {
     bahulam login                  Sign in via browser
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
+    bahulam factory init           One-shot workstation setup (PRD-122 rev 3; same as npm run factory:setup)
     bahulam mcp add <name> ...     Register an MCP server
     bahulam mcp list               List registered MCP servers
     bahulam mcp login <name>      Browser sign-in for a registered MCP server
