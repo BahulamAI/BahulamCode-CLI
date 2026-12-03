@@ -43,6 +43,7 @@ export async function runWorkbenchInit(args = []) {
             repoA2AServerCount: r.repoA2AServerCount,
             globalOrchestratorCount: 1,
             agentCommands: r.agentCommands,
+            migrations: r.migrations,
             writes: r.writes,
         };
     } else {
