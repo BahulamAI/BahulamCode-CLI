@@ -2,14 +2,13 @@ import http from 'node:http';
 import net from 'node:net';
 
 /**
- * Step 3.5: fail-closed health verification. Any unhealthy dependency blocks
- * "workstation ready". HTTP GET first; falls back to TCP connect on non-HTTP.
+ * Step 3.5: fail-closed health verification for the local OpenSandbox service.
+ * npm A2A agents are started separately with `bahulam serve` and are not
+ * managed by the workstation Compose stack.
  */
 export async function verifyWorkstationHealth({ timeoutMs = 15_000 } = {}) {
     const probes = [
-        { name: 'opensandbox (8090)', url: 'http://127.0.0.1:8090/healthz', port: 8090 },
-        { name: 'a2a setup-agent (9101)', url: 'http://127.0.0.1:9101/.well-known/agent-card.json', port: 9101 },
-        { name: 'a2a builder-agent (9102)', url: 'http://127.0.0.1:9102/.well-known/agent-card.json', port: 9102 },
+        { name: 'opensandbox (8090)', url: 'http://127.0.0.1:8090/health', port: 8090 },
     ];
     const results = await Promise.all(probes.map(p => probe(p, timeoutMs)));
     const failures = results.filter(r => !r.ok);

@@ -8,6 +8,7 @@ import { SymbolIndexer } from './symbol-indexer.mjs';
 import { GraphIndexer, isGraphSource } from './graph-indexer.mjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { indexDir as getIndexDir } from '../core/paths.mjs';
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.bahulam', '.kepler', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next']);
@@ -30,6 +31,27 @@ export class ContextRetriever {
         this.symbolIndexer = null;
         this.chunkTexts = new Map(); // id → original text content
         this.graphIndexer = null; // cross-language reference graph (graph.json)
+    }
+
+    /** Stable content fingerprint for deciding whether persisted indexes are current. */
+    sourceFingerprint() {
+        const { files, graphFiles } = this._scanFiles();
+        const candidates = [...new Set([...files, ...graphFiles])].sort((a, b) => a.localeCompare(b));
+        const hash = crypto.createHash('sha256');
+        for (const file of candidates) {
+            const relative = path.relative(this.projectDir, file).split(path.sep).join('/');
+            try {
+                hash.update(relative);
+                hash.update('\0');
+                hash.update(fs.readFileSync(file));
+                hash.update('\0');
+            } catch {
+                // A file can disappear during the fingerprint pass; encode that
+                // fact so the next setup cannot mistake the old index as current.
+                hash.update(`${relative}\0<unreadable>\0`);
+            }
+        }
+        return hash.digest('hex');
     }
 
     /** Build or rebuild the search index (BM25 chunks + symbol index). */
@@ -391,7 +413,7 @@ export class ContextRetriever {
     _scanFiles(dir = this.projectDir, depth = 0, result = { files: [], graphFiles: [], stamps: new Map() }) {
         if (depth > 15) return result;
         let entries;
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return result; }
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch { return result; }
 
         for (const entry of entries) {
             if (IGNORED_DIRS.has(entry.name)) continue;

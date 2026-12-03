@@ -42,8 +42,13 @@ export function redactValues(env) {
 export const PLATFORM_PREFIXES = [
     'NEO4J_', 'REDIS_', 'POSTGRES_', 'SUPABASE_', 'ADO_PAT',
     'RAZORPAY_', 'STRIPE_', 'BAHULAM_PLATFORM_URL', 'AZURE_', 'TEMPORAL_CLOUD_',
+    'BAHULAM_GATEWAY_', 'MICROVM_ORCHESTRATOR_', 'KG_SERVICE_', 'CONTROL_PLANE_',
 ];
-export const PLATFORM_EXACT = ['CONTROL_PLANE_URL', 'CONTROL_PLANE_API_URL', 'CONTROL_PLANE_API'];
+export const PLATFORM_EXACT = [
+    'CONTROL_PLANE_URL', 'CONTROL_PLANE_API_URL', 'CONTROL_PLANE_API',
+    'BAHULAM_PLATFORM_API_URL', 'BAHULAM_BACKEND_URL', 'BAHULAM_GATEWAY_URL',
+    'GATEWAY_URL', 'KG_SERVICE_URL', 'MICROVM_ORCHESTRATOR_URL',
+];
 
 /** Returns the list of platform vars present in an env file (names only). */
 export function findPlatformVars(env) {

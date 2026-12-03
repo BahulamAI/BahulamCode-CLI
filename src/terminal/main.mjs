@@ -174,8 +174,9 @@ async function main() {
   }
 
   // ── Telemetry bootstrap ──
-  // Factory runs are standalone-first (PRD-122 rev 3): never phone home.
-  if (process.env.BAHULAM_FACTORY_SETUP !== '1') {
+  // Factory setup is standalone-first (PRD-122 rev 4): never phone home,
+  // including direct `bahulam factory init` invocations.
+  if (subcommand !== 'factory' && process.env.BAHULAM_FACTORY_SETUP !== '1') {
     const _auth = new Auth();
     const _creds = _auth.loadCredentials();
     telemetry.configure(_creds.backendUrl, _creds.token);
@@ -251,6 +252,12 @@ async function main() {
   if (subcommand === 'factory') {
     const { runFactoryInit } = await import('../factory/index.mjs');
     await runFactoryInit(subcommandArgs);
+    return;
+  }
+
+  if (subcommand === 'serve') {
+    const { main } = await import('../a2a/serve.mjs');
+    await main(subcommandArgs);
     return;
   }
 
@@ -378,7 +385,8 @@ async function main() {
     bahulam login                  Sign in via browser
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
-    bahulam factory init           One-shot workstation setup (PRD-122 rev 3; same as npm run factory:setup)
+    bahulam factory init           One-shot local workstation + agent config setup (PRD-122 rev 4)
+    bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (A2A v1, @a2a-js/sdk)
     bahulam mcp add <name> ...     Register an MCP server
     bahulam mcp list               List registered MCP servers
     bahulam mcp login <name>      Browser sign-in for a registered MCP server

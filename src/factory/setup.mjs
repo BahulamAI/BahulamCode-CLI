@@ -1,88 +1,163 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { mergeEnvFile, findPlatformVars, redactValues } from './env.mjs';
+import { findPlatformVars, parseEnvFile } from './env.mjs';
+import { bahulamHome, projectHash } from '../core/paths.mjs';
+
+const GENERATED_AGENT_FILES = {
+    'repo-worker.json': {
+        name: 'repo-worker',
+        description: 'Handles bounded tasks in this repository and returns evidence.',
+        role: 'coding',
+        capabilities: ['repository.inspect', 'repository.change'],
+        tools: ['read_file', 'search_code', 'list_files', 'write_file', 'run_command', 'RemoteTrigger'],
+        can_delegate: true,
+        prompt: [
+            'You are the Bahulam agent for this repository.',
+            'Follow the repository AGENTS.md and task scope. Use your configured project subagents for bounded investigations when useful.',
+            'For tasks owned by another repository, use RemoteTrigger with protocol="a2a" and only that repository agent’s registered agent_card_url.',
+            'Return a concise result with file references, evidence, and any checks performed. State clearly when no changes were made.',
+        ].join('\n'),
+    },
+    'repo-explorer.json': {
+        name: 'repo-explorer',
+        description: 'Read-only repository investigator used by the repository agent.',
+        role: 'researcher',
+        capabilities: ['repository.inspect'],
+        tools: ['read_file', 'search_code', 'list_files'],
+        can_delegate: false,
+        prompt: [
+            'Investigate the assigned question using read-only repository tools.',
+            'Return relevant paths, concise findings, and evidence. Do not modify files or infer facts without support.',
+        ].join('\n'),
+    },
+};
+
+const ORCHESTRATOR_AGENT = {
+    name: 'workbench-orchestrator',
+    description: 'Coordinates scoped work across registered repository agents.',
+    role: 'coordinator',
+    capabilities: ['workbench.coordinate', 'a2a.route'],
+    tools: ['read_file', 'search_code', 'list_files', 'RemoteTrigger'],
+    can_delegate: true,
+    prompt: [
+        'You are the single Bahulam Workbench orchestrator for this workstation.',
+        `Read the repository registry at ${path.join(bahulamHome(), 'factory', 'agent-registry.json')}.`,
+        'Break cross-repository requests into bounded tasks and route each only to its registered repo-worker agent. Use RemoteTrigger with protocol="a2a" and the registered agent_card_url.',
+        'Treat agent responses as proposals with evidence. Keep decisions and durable run state in the Workbench/control-plane contract; this local agent is not the system of record.',
+        'Do not claim that A2A delegation occurred unless RemoteTrigger returned a task result.',
+        'Summarize dependencies, conflicts, and evidence for the user.',
+    ].join('\n'),
+};
 
 /**
- * Step 1 of factory init (PRD-122 rev 3): write local-only workstation config.
- * Refuses to write if any platform var is already present — fail-closed.
- * Never echoes values; logs key names only.
+ * Prepare local-only PRD-122 rev 4 configuration. This function never starts
+ * agents or services; Compose startup is handled separately and only starts
+ * the workstation OpenSandbox service.
  */
-export async function runSetup({ cwd, composeDir, a2aDir, dryRun }) {
-    const deployDir = composeDir || findDeployDir(cwd);
-    if (!deployDir) {
-        throw new Error('Could not locate bahulam-deploy-dashboard (expected docker-compose.yml next to config-*/ dirs). Pass --compose-dir.');
-    }
-    const a2a = a2aDir || path.join(path.dirname(deployDir), 'POC', 'Bahulam-a2a-poc');
-
-    // --- Refusal gate: existing env files with platform vars ---
-    // Only files we actually write in rev 3 are guarded. The deploy dashboard's
-    // own config-kg-service/.env.local is the HOSTED platform's config and is
-    // never touched by the workstation (kg-store deferred to v2).
-    const guards = [
-        [path.join(deployDir, 'config', 'opensandbox', 'server.toml'), 'config/opensandbox/server.toml'],
-        [path.join(a2a, '.env'), 'POC/Bahulam-a2a-poc/.env'],
-    ];
-    for (const [file, label] of guards) {
-        if (!fs.existsSync(file)) continue;
-        const env = {};
-        for (const line of fs.readFileSync(file, 'utf-8').split(/\r?\n/)) {
-            if (line.includes('=')) env[line.slice(0, line.indexOf('=')).trim()] = line;
-        }
-        const found = findPlatformVars(env);
-        if (found.length) {
-            throw new Error(`Refusing to write workstation config: ${label} already contains platform vars: ${found.join(', ')}`);
-        }
+export async function runSetup({ cwd, composeDir, dryRun = false, env = process.env }) {
+    const projectRoot = path.resolve(cwd);
+    const deployDir = composeDir;
+    if (!deployDir || !fs.existsSync(path.join(deployDir, 'docker-compose.yml'))) {
+        throw new Error('Could not locate the authoritative bahulam-deploy-dashboard/docker-compose.yml. Pass --compose-dir.');
     }
 
-    // --- OpenSandbox server config (deploy-dashboard/config/opensandbox/server.toml) ---
+    refuseHostedConfiguration({ projectRoot, env });
+
+    const hash = projectHash(projectRoot);
     const serverToml = path.join(deployDir, 'config', 'opensandbox', 'server.toml');
-    const toml = SERVER_TOML_TEMPLATE;
-    if (!dryRun) {
-        fs.mkdirSync(path.dirname(serverToml), { recursive: true });
-        fs.writeFileSync(serverToml, toml, { mode: 0o600 });
+    const repoAgentDir = path.join(projectRoot, '.bahulam', 'agents');
+    const factoryDir = path.join(projectRoot, '.bahulam', 'factory');
+    const globalFactoryDir = path.join(bahulamHome(), 'factory');
+    const globalAgentDir = path.join(bahulamHome(), 'agents');
+    const registryPath = path.join(globalFactoryDir, 'agent-registry.json');
+    const orchestratorPath = path.join(globalAgentDir, 'workbench-orchestrator.json');
+    const configPath = path.join(factoryDir, 'config.json');
+    const guidePath = path.join(factoryDir, 'README.md');
+    const agentPort = repoAgentPort(hash);
+
+    const filePlans = [{
+        file: serverToml,
+        content: SERVER_TOML_TEMPLATE,
+        options: { generatedMarkers: ['Generated by Bahulam Code factory init', 'generated by `factory init` (PRD-122 rev 3)'] },
+    }, {
+        file: orchestratorPath,
+        content: `${JSON.stringify(ORCHESTRATOR_AGENT, null, 2)}\n`,
+        options: { preserveExisting: true },
+    }];
+    const jsonPlans = [];
+
+    for (const [filename, definition] of Object.entries(GENERATED_AGENT_FILES)) {
+        const file = path.join(repoAgentDir, filename);
+        const content = `${JSON.stringify(definition, null, 2)}\n`;
+        filePlans.push({ file, content, options: { preserveExisting: true } });
     }
 
-    // --- A2A agent stack env (POC/Bahulam-a2a-poc/.env) — demo mode, no keys ---
-    const a2aEnv = {
-        SETUP_AGENT_URL: 'http://127.0.0.1:9101',
-        BUILDER_AGENT_URL: 'http://127.0.0.1:9102',
-        SETUP_AGENT_HOST: '127.0.0.1',
-        SETUP_AGENT_PORT: '9101',
-        BUILDER_AGENT_HOST: '127.0.0.1',
-        BUILDER_AGENT_PORT: '9102',
-        WORKSPACE_ROOT: './workspaces',
-        CONTROL_PLANE_DB: './state/control_plane.sqlite3',
-        LLM_MODE: 'demo',
-        GEMINI_API_KEY: '',
-        GEMINI_MODEL: 'gemini-2.5-flash',
-        LLM_TIMEOUT_SECONDS: '90',
-        PACKAGE_INSTALL_TIMEOUT_SECONDS: '300',
-        CODE_EXECUTION_TIMEOUT_SECONDS: '30',
-        MAX_GENERATED_FILES: '35',
-        MAX_GENERATED_BYTES: '500000',
+    const registry = buildAgentRegistry({ projectRoot, hash, agentPort, existingPath: registryPath });
+    jsonPlans.push({ file: registryPath, value: registry });
+
+    const config = {
+        schema: 'bahulam.factory.local/v1',
+        repository: { root: projectRoot, hash },
+        runtime: { package: '@bahulam/code', mode: 'host-process', transport: 'A2A JSON-RPC', protocol: '1.0' },
+        agent_profiles: [
+            { slug: 'repo-worker', port: agentPort, scope: projectRoot },
+            { slug: 'repo-explorer', scope: projectRoot, read_only: true },
+        ],
+        plugin_pins: [],
+        workbench_orchestrator: 'global:workbench-orchestrator',
+        registry: registryPath,
     };
-    if (!dryRun) {
-        const written = mergeEnvFile(path.join(a2a, '.env'), a2aEnv, { mode: 0o600 });
-        if (written.length) {
-            process.stderr.write(`  ✓ wrote POC/Bahulam-a2a-poc/.env (${written.length} keys: ${written.join(', ')}) [values redacted]\n`);
-        }
-    }
+    const existingConfig = fs.existsSync(configPath) ? readJson(configPath, 'factory config') : null;
+    const mergedConfig = existingConfig
+        ? { ...existingConfig, ...config, plugin_pins: Array.isArray(existingConfig.plugin_pins) ? existingConfig.plugin_pins : [] }
+        : config;
+    jsonPlans.push({ file: configPath, value: mergedConfig });
 
+    const guide = renderSetupGuide({ projectRoot, agentPort, registryPath, orchestratorPath });
+    filePlans.push({ file: guidePath, content: guide, options: { generatedMarkers: ['# Generated by Bahulam Code factory init'] } });
+
+    // Validate every output before the first mutation. A dry run follows the
+    // same path but stops after this read-only preflight.
+    for (const plan of filePlans) writeManagedFile(plan.file, plan.content, { ...plan.options, dryRun: true });
+    for (const plan of jsonPlans) writeManagedJson(plan.file, plan.value, { dryRun: true });
     if (!dryRun) {
-        process.stderr.write('  ✓ wrote config/opensandbox/server.toml (allowed_host_paths pinned, network_mode=codekepler_default)\n');
+        for (const plan of filePlans) writeManagedFile(plan.file, plan.content, plan.options);
+        for (const plan of jsonPlans) writeManagedJson(plan.file, plan.value);
     }
-    return { deployDir, a2aDir: a2a, serverToml, envKeys: Object.keys(a2aEnv) };
+    const writes = [...filePlans.map(plan => plan.file), ...jsonPlans.map(plan => plan.file)];
+
+    const agentCommands = [
+        `bahulam serve --agent repo-worker --port ${agentPort}`,
+        'bahulam serve --agent workbench-orchestrator --port 8777',
+    ];
+
+    return {
+        projectRoot,
+        projectHash: hash,
+        deployDir,
+        serverToml,
+        repoAgentDir,
+        registryPath,
+        orchestratorPath,
+        configPath,
+        guidePath,
+        agentPort,
+        repoAgentProfileCount: Object.keys(GENERATED_AGENT_FILES).length,
+        repoA2AServerCount: 1,
+        agentCommands,
+        writes,
+        dryRun,
+    };
 }
 
 export function findDeployDir(cwd) {
-    let dir = cwd;
-    for (let i = 0; i < 5; i++) {
+    let dir = path.resolve(cwd);
+    for (let i = 0; i < 6; i++) {
         if (fs.existsSync(path.join(dir, 'docker-compose.yml')) && fs.existsSync(path.join(dir, 'config-kg-service'))) {
             return dir;
         }
-        // Sibling convention: <workspace>/bahulam-deploy-dashboard
         const sibling = path.join(dir, 'bahulam-deploy-dashboard');
-        if (fs.existsSync(path.join(sibling, 'docker-compose.yml'))) {
+        if (fs.existsSync(path.join(sibling, 'docker-compose.yml')) && fs.existsSync(path.join(sibling, 'config-kg-service'))) {
             return sibling;
         }
         const parent = path.dirname(dir);
@@ -92,53 +167,125 @@ export function findDeployDir(cwd) {
     return null;
 }
 
-export const SERVER_TOML_TEMPLATE = `# OpenSandbox server config — generated by \`factory init\` (PRD-122 rev 3).
-# Pinned for the codekepler workstation deployment. Sandboxes join the
-# codekepler_default network so the A2A agents can reach them.
-# Host workspace root: /tmp/opensandbox-workspace (see compose mounts).
+export function repoAgentPort(hash) {
+    // Stable per checkout, outside common dev ports and OpenSandbox's dynamic
+    // sandbox port range (40000-60000).
+    return 20000 + (Number.parseInt(String(hash).slice(0, 8), 16) % 20000);
+}
 
-[server]
-host = "0.0.0.0"
-port = 8080
-max_sandbox_timeout_seconds = 86400
+function refuseHostedConfiguration({ projectRoot, env }) {
+    const findings = [];
+    const processVars = findPlatformVars(env);
+    if (processVars.length) findings.push({ file: 'process environment', keys: processVars });
 
-[proxy]
-resolve_internal = true
+    for (const file of candidateEnvFiles(projectRoot)) {
+        const keys = findPlatformVars(parseEnvFile(file));
+        if (keys.length) findings.push({ file, keys });
+    }
 
-[log]
-level = "INFO"
+    if (findings.length) {
+        const detail = findings.map(({ file, keys }) => `${file}: ${keys.join(', ')}`).join('; ');
+        throw new Error(`Refusing local factory setup because hosted platform variables are present (${detail}). Remove them from the workstation setup environment and retry.`);
+    }
+}
 
-[runtime]
-type = "docker"
-execd_image = "opensandbox/execd:v1.1.0"
+function candidateEnvFiles(projectRoot) {
+    const files = new Set([
+        path.join(projectRoot, '.env'),
+        path.join(projectRoot, '.env.local'),
+    ]);
+    return [...files].filter(file => fs.existsSync(file));
+}
 
-[storage]
-allowed_host_paths = ["/tmp/opensandbox-workspace"]
-volume_default_size = "1Gi"
+function buildAgentRegistry({ projectRoot, hash, agentPort, existingPath }) {
+    const existing = fs.existsSync(existingPath) ? readJson(existingPath, 'A2A registry') : { schema: 'bahulam.a2a.registry/v1', agents: [] };
+    if (!Array.isArray(existing.agents)) throw new Error(`Invalid A2A registry: agents must be an array (${existingPath})`);
 
-[store]
-type = "sqlite"
-path = "~/.opensandbox/opensandbox.db"
+    const repoId = hash;
+    const others = existing.agents.filter(agent => !(
+        (agent.kind === 'repository' && agent.project_hash === repoId)
+        || agent.id === 'workbench-orchestrator'
+    ));
+    const endpoint = `http://127.0.0.1:${agentPort}/.well-known/agent-card.json`;
+    const collision = others.find(agent => agent.agent_card_url === endpoint);
+    if (collision) throw new Error(`Repository A2A port collision: ${endpoint} is already assigned to ${collision.id}. Choose a different port or update that registry entry.`);
+    const agents = others;
+    agents.push({
+        id: 'workbench-orchestrator',
+        kind: 'orchestrator',
+        agent_slug: 'workbench-orchestrator',
+        agent_card_url: 'http://127.0.0.1:8777/.well-known/agent-card.json',
+        runtime: 'host-process',
+        transport: 'A2A JSON-RPC',
+    });
+    agents.push({
+        id: `repo-${repoId}`,
+        kind: 'repository',
+        project_root: projectRoot,
+        project_hash: repoId,
+        agent_slug: 'repo-worker',
+        agent_card_url: endpoint,
+        runtime: 'host-process',
+        transport: 'A2A JSON-RPC',
+    });
+    agents.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    return { ...existing, schema: 'bahulam.a2a.registry/v1', agents };
+}
 
-[docker]
-network_mode = "codekepler_default"
-port_range_min = 40000
-port_range_max = 60000
-drop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]
-no_new_privileges = true
-apparmor_profile = ""
-pids_limit = 4096
-seccomp_profile = ""
+function renderSetupGuide({ projectRoot, agentPort, registryPath, orchestratorPath }) {
+    return `# Generated by Bahulam Code factory init\n\n` +
+        `Repository: \`${projectRoot}\`\n\n` +
+        `Start the repository agent in this directory:\n\n` +
+        `\`\`\`sh\n` +
+        `bahulam serve --agent repo-worker --port ${agentPort}\n` +
+        `\`\`\`\n\n` +
+        `Start the single workstation Workbench coordinator from your chosen workspace directory (separate terminal):\n\n` +
+        `\`\`\`sh\n` +
+        `bahulam serve --agent workbench-orchestrator --port 8777\n` +
+        `\`\`\`\n\n` +
+        `The local registry is \`${registryPath}\`; each repository initialization adds or updates one repo-worker entry. ` +
+        `The single orchestrator definition is installed at \`${orchestratorPath}\`. Agent servers bind to loopback by default. ` +
+        `A2A delegation uses RemoteTrigger; durable Workbench state and authorization remain outside these local processes.\n`;
+}
 
-[ingress]
-mode = "direct"
+function writeManagedFile(file, content, { generatedMarkers = [], preserveExisting = false, dryRun = false } = {}) {
+    if (fs.existsSync(file)) {
+        const current = fs.readFileSync(file, 'utf8');
+        if (current === content) return false;
+        if (preserveExisting) return false;
+        if (!generatedMarkers.some(marker => current.includes(marker))) {
+            throw new Error(`Refusing to overwrite user-owned configuration: ${file}`);
+        }
+    }
+    if (dryRun) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    atomicWrite(file, content);
+    return true;
+}
 
-[egress]
-image = "opensandbox/egress:v1.1.7"
-mode = "dns"
-readiness_timeout_seconds = 30.0
+function writeManagedJson(file, next, { dryRun = false } = {}) {
+    const content = `${JSON.stringify(next, null, 2)}\n`;
+    if (fs.existsSync(file)) {
+        let current;
+        try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
+        catch { throw new Error(`Cannot update invalid JSON: ${file}`); }
+        if (JSON.stringify(current) === JSON.stringify(next)) return false;
+    }
+    if (dryRun) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    atomicWrite(file, content);
+    return true;
+}
 
-[renew_intent]
-enabled = false
-min_interval_seconds = 60
-`;
+function readJson(file, label) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+    catch { throw new Error(`Cannot update invalid ${label} JSON: ${file}`); }
+}
+
+function atomicWrite(file, content) {
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, content, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+}
+
+export const SERVER_TOML_TEMPLATE = `# Generated by Bahulam Code factory init (PRD-122 rev 4).\n# OpenSandbox is published on host loopback only by the workstation Compose profile.\n\n[server]\nhost = "0.0.0.0"\nport = 8080\nmax_sandbox_timeout_seconds = 86400\n\n[proxy]\nresolve_internal = true\n\n[log]\nlevel = "INFO"\n\n[runtime]\ntype = "docker"\nexecd_image = "opensandbox/execd:v1.1.0"\n\n[storage]\nallowed_host_paths = ["/tmp/opensandbox-workspace"]\nvolume_default_size = "1Gi"\n\n[store]\ntype = "sqlite"\npath = "~/.opensandbox/opensandbox.db"\n\n[docker]\nnetwork_mode = "codekepler_default"\nport_range_min = 40000\nport_range_max = 60000\ndrop_capabilities = ["AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG"]\nno_new_privileges = true\napparmor_profile = ""\npids_limit = 4096\nseccomp_profile = ""\n\n[ingress]\nmode = "direct"\n\n[egress]\nimage = "opensandbox/egress:v1.1.7"\nmode = "dns"\nreadiness_timeout_seconds = 30.0\n\n[renew_intent]\nenabled = false\nmin_interval_seconds = 60\n`;

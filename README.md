@@ -67,6 +67,23 @@ The catalog also includes Kimi, Llama, Grok, GLM, and Nemotron. To select a codi
 - **Local workspace.** Run `bahulam workspace open .` to inspect local files in a browser. The CLI keeps session history and configuration under `~/.bahulam/` by default.
 - **MCP sign-in.** Register OAuth servers with `bahulam mcp add <name> --url <url> --oauth`, then run `bahulam mcp login <name>`. API-key servers support a masked `--api-key` prompt or environment references in headers. You can run these from the composer with `!bahulam mcp …`. [Authentication and credential storage](./docs/mcp-authentication.md)
 
+## Local agent factory
+
+Initialize each repository for the local Factory setup with `bahulam factory init`. It prepares the OpenSandbox workstation profile, two repo-local agent definitions (`repo-worker` and its in-process `repo-explorer` sub-agent), a shared A2A registry, and the project retrieval index. It also installs one global `workbench-orchestrator` definition. It starts only the `opensandbox` Docker Compose service; A2A servers are separate npm processes.
+
+```sh
+bahulam factory init --json
+```
+
+Then start each repository worker in that repository's directory. Start the single coordinator once from the chosen Workbench directory. The setup guide at `.bahulam/factory/README.md` contains the repository-specific worker port.
+
+```sh
+bahulam serve --agent repo-worker --port <repo-port>
+bahulam serve --agent workbench-orchestrator --port 8777
+```
+
+The shared local registry is `~/.bahulam/factory/agent-registry.json`; each repo initialization adds or updates its repo-worker endpoint. The global coordinator definition is `~/.bahulam/agents/workbench-orchestrator.json`. `RemoteTrigger` can send A2A tasks to registered agent-card URLs. The workstation setup is local-only; it does not create the hosted Work Graph or authorize access across tenants. `bahulam factory init --dry-run` validates the setup without writing files, starting services, or building indexes.
+
 ## Documentation and development
 
 - [Getting started](https://docs.bahulam.ai/getting-started) · [All commands](https://docs.bahulam.ai/code/commands) · [Troubleshooting](https://docs.bahulam.ai/troubleshooting)
