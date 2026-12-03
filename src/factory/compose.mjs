@@ -11,11 +11,11 @@ export const WORKSTATION_SERVICES = ['opensandbox'];
  * or inlines the file's existing `&platform` anchors: the merge is
  * surgical — the rest of the file stays byte-identical.
  */
-const OPEN_SANDBOX_SERVICE_TEXT = `  # WORKSTATION PROFILE (PRD-122 rev 4) — added by \`factory init\` (Bahulam Code CLI).
+const OPEN_SANDBOX_SERVICE_TEXT = `  # WORKSTATION PROFILE (PRD-122 rev 4) — added by \`workbench init\` (Bahulam Code CLI).
   # OpenSandbox sandbox runtime. Never part of the hosted platform services.
   opensandbox:
     build:
-      context: ../POC/opensandbox-wrapper
+      context: ../Bahulam-OpenSandbox
       dockerfile: docker/Dockerfile.server
     profiles: [workstation]
     ports: ["127.0.0.1:8090:8080"]   # workstation-only loopback binding

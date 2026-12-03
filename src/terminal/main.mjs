@@ -174,9 +174,8 @@ async function main() {
   }
 
   // ── Telemetry bootstrap ──
-  // Factory setup is standalone-first (PRD-122 rev 4): never phone home,
-  // including direct `bahulam factory init` invocations.
-  if (subcommand !== 'factory' && process.env.BAHULAM_FACTORY_SETUP !== '1') {
+  // Workbench setup is standalone-first (PRD-122 rev 4): never phone home.
+  if (subcommand !== 'workbench' && process.env.BAHULAM_WORKBENCH_SETUP !== '1') {
     const _auth = new Auth();
     const _creds = _auth.loadCredentials();
     telemetry.configure(_creds.backendUrl, _creds.token);
@@ -249,9 +248,20 @@ async function main() {
     return;
   }
 
+  if (subcommand === 'workbench') {
+    if (subcommandArgs[0] !== 'init') {
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--dry-run]\n');
+      process.exitCode = 2;
+      return;
+    }
+    const { runWorkbenchInit } = await import('../factory/index.mjs');
+    await runWorkbenchInit(subcommandArgs.slice(1));
+    return;
+  }
+
   if (subcommand === 'factory') {
-    const { runFactoryInit } = await import('../factory/index.mjs');
-    await runFactoryInit(subcommandArgs);
+    process.stderr.write("Unknown command 'factory'. Use `bahulam workbench init`.\n");
+    process.exitCode = 2;
     return;
   }
 
@@ -385,7 +395,7 @@ async function main() {
     bahulam login                  Sign in via browser
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
-    bahulam factory init           One-shot local workstation + agent config setup (PRD-122 rev 4)
+    bahulam workbench init         One-shot local Workbench + agent config setup (PRD-122 rev 4)
     bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (A2A v1, @a2a-js/sdk)
     bahulam mcp add <name> ...     Register an MCP server
     bahulam mcp list               List registered MCP servers

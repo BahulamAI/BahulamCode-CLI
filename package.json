@@ -19,8 +19,7 @@
   ],
   "scripts": {
     "start": "node src/terminal/main.mjs",
-    "factory:setup": "BAHULAM_FACTORY_SETUP=1 node src/terminal/main.mjs factory init",
-    "factory:init": "BAHULAM_FACTORY_SETUP=1 node src/terminal/main.mjs factory init",
+    "workbench:setup": "BAHULAM_WORKBENCH_SETUP=1 node src/terminal/main.mjs workbench init",
     "serve": "node src/terminal/main.mjs serve",
     "test": "node scripts/run-tests.mjs",
     "test:unit": "node scripts/run-tests.mjs --unit",

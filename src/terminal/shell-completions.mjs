@@ -2,7 +2,7 @@ const CLI_COMMANDS = [
   'agent', 'attach', 'completion', 'daemonize', 'dashboard', 'device', 'graph',
   'help', 'history', 'init', 'install', 'list', 'local', 'login', 'logout', 'mcp',
   'pair', 'plugin', 'plugins', 'pull', 'remote', 'sessions', 'skills', 'skill',
-  'stats', 'stop', 'version', 'workflow', 'workspace', 'workspaces',
+  'stats', 'stop', 'version', 'workflow', 'workbench', 'workspace', 'workspaces',
 ];
 const COMMON_FLAGS = [
   '--agent', '--bundled', '--direct', '--headless', '--help', '--local',
@@ -29,6 +29,8 @@ export function completeCliWords(words = []) {
     candidates = ['list', 'create', 'show', 'run', 'validate', 'check', 'lint'];
   } else if (previous === 'workspace' || previous === 'workspaces' || previous === 'local') {
     candidates = ['open', 'list', 'stop'];
+  } else if (previous === 'workbench') {
+    candidates = ['init'];
   } else if (previous === 'remote') {
     candidates = ['enable', 'disable', 'status', 'pair'];
   } else if (previous === 'skills' || previous === 'skill') {

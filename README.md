@@ -67,12 +67,12 @@ The catalog also includes Kimi, Llama, Grok, GLM, and Nemotron. To select a codi
 - **Local workspace.** Run `bahulam workspace open .` to inspect local files in a browser. The CLI keeps session history and configuration under `~/.bahulam/` by default.
 - **MCP sign-in.** Register OAuth servers with `bahulam mcp add <name> --url <url> --oauth`, then run `bahulam mcp login <name>`. API-key servers support a masked `--api-key` prompt or environment references in headers. You can run these from the composer with `!bahulam mcp …`. [Authentication and credential storage](./docs/mcp-authentication.md)
 
-## Local agent factory
+## Local Workbench setup
 
-Initialize each repository for the local Factory setup with `bahulam factory init`. It prepares the OpenSandbox workstation profile, two repo-local agent definitions (`repo-worker` and its in-process `repo-explorer` sub-agent), a shared A2A registry, and the project retrieval index. It also installs one global `workbench-orchestrator` definition. It starts only the `opensandbox` Docker Compose service; A2A servers are separate npm processes.
+Initialize each repository for the local Workbench with `bahulam workbench init`. It writes two repo-local definitions (`repo-worker` and the read-only `repo-explorer` sub-agent), adds or updates that repository's `repo-worker` endpoint in the shared A2A registry, and installs one global `workbench-orchestrator` definition. It also prepares the OpenSandbox workstation profile and project retrieval index, then starts only the `opensandbox` Docker Compose service. A2A agent servers are separate Bahulam Code npm processes; init does not launch them.
 
 ```sh
-bahulam factory init --json
+bahulam workbench init --json
 ```
 
 Then start each repository worker in that repository's directory. Start the single coordinator once from the chosen Workbench directory. The setup guide at `.bahulam/factory/README.md` contains the repository-specific worker port.
@@ -82,7 +82,7 @@ bahulam serve --agent repo-worker --port <repo-port>
 bahulam serve --agent workbench-orchestrator --port 8777
 ```
 
-The shared local registry is `~/.bahulam/factory/agent-registry.json`; each repo initialization adds or updates its repo-worker endpoint. The global coordinator definition is `~/.bahulam/agents/workbench-orchestrator.json`. `RemoteTrigger` can send A2A tasks to registered agent-card URLs. The workstation setup is local-only; it does not create the hosted Work Graph or authorize access across tenants. `bahulam factory init --dry-run` validates the setup without writing files, starting services, or building indexes.
+The shared local registry is `~/.bahulam/factory/agent-registry.json`; each repo initialization adds or updates its repo-worker endpoint. Start one `repo-worker` server from each repository's working directory, then start the single coordinator once. The orchestrator reads the registry and uses `RemoteTrigger` over A2A JSON-RPC to send tasks to registered agent-card URLs. Each worker's tools run in that worker process with its repository as the working scope; A2A carries task messages and results, not filesystem access. The `repo-explorer` is a read-only local sub-agent definition, not a separate A2A server. The workstation setup is local-only; it does not create the hosted Work Graph or authorize access across tenants. `bahulam workbench init --dry-run` validates the setup without writing files, starting services, or building indexes.
 
 ## Documentation and development
 

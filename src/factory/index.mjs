@@ -5,7 +5,7 @@ import { verifyAndMergeCompose, startWorkstation } from './compose.mjs';
 import { verifyWorkstationHealth } from './health.mjs';
 import { buildProjectIndex } from './indexer.mjs';
 
-export const FACTORY_STEP_ORDER = [
+export const WORKBENCH_STEP_ORDER = [
     'setup-config',
     'agent-config',
     'verify-compose',
@@ -15,10 +15,10 @@ export const FACTORY_STEP_ORDER = [
 ];
 
 /**
- * `factory init` (PRD-122 rev 4) — deterministic local workstation setup.
+ * `workbench init` (PRD-122 rev 4) — deterministic local workstation setup.
  * Never invokes an LLM; never owns Work Graph state. Dry-run is read-only.
  */
-export async function runFactoryInit(args = []) {
+export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
     const cwd = path.resolve(opts.dir || process.cwd());
     const composeDir = opts.composeDir ? path.resolve(opts.composeDir) : (findDeployDir(cwd) || cwd);
@@ -92,8 +92,8 @@ export async function runFactoryInit(args = []) {
         process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     } else {
         process.stderr.write(opts.dryRun
-            ? '✓ Workstation factory dry-run complete; no files or services changed (PRD-122 rev 4)\n'
-            : `✓ Workstation factory init ${summary.ready ? 'ready; A2A agent servers still need to be started' : 'configured; required setup/start/health/index work was skipped'} (PRD-122 rev 4)\n`);
+            ? '✓ Workbench init dry-run complete; no files or services changed (PRD-122 rev 4)\n'
+            : `✓ Workbench init ${summary.ready ? 'ready; A2A agent servers still need to be started' : 'configured; required setup/start/health/index work was skipped'} (PRD-122 rev 4)\n`);
     }
     return summary;
 }
@@ -113,15 +113,15 @@ function parseArgs(args) {
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;
         else if (a === 'init') { /* subcommand token */ }
-        else throw new Error(`Unknown factory init flag: ${a}`);
+        else throw new Error(`Unknown workbench init flag: ${a}`);
     }
     return opts;
 }
 
 // Direct-script execution: `node src/factory/index.mjs [flags]`
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    runFactoryInit(process.argv.slice(2)).catch(err => {
-        process.stderr.write(`\x1b[31m✗ factory init failed: ${err.message}\x1b[0m\n`);
+    runWorkbenchInit(process.argv.slice(2)).catch(err => {
+        process.stderr.write(`\x1b[31m✗ workbench init failed: ${err.message}\x1b[0m\n`);
         process.exit(1);
     });
 }
