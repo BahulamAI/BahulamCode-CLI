@@ -116,8 +116,10 @@ try:
  submit('start queued fixture',b'start queued fixture')
  submit('queued followup',b'queued followup');wait('1 queued')
  wait('QUEUE_FINAL');pump(.2)
- assert '1 queued' not in screen.text(),screen.text()
- assert screen.text().index('QUEUE_FINAL') < screen.text().rindex('queued followup'),screen.text()
+ queued_screen=screen.text()
+ assert '1 queued' not in queued_screen,queued_screen
+ assert queued_screen.count('queued followup') == 1,queued_screen
+ assert queued_screen.index('queued followup') < queued_screen.index('QUEUE_FINAL'),queued_screen
  send(b'\x03\x03')
  child.wait(timeout=3)
  assert child.returncode==0

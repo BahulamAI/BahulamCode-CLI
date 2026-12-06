@@ -38,7 +38,8 @@ export const ENV_SCHEMA = {
     BAHULAM_SANDBOX: { type: 'boolean', default: true, description: 'Wrap contained/high-risk shell commands in the OS sandbox (bwrap/seatbelt)' },
 
     // Context and Memory
-    CLAUDE_CODE_MAX_CONTEXT_TOKENS: { type: 'number', default: 180000, description: 'Max context window tokens' },
+    CLAUDE_CODE_MAX_CONTEXT_TOKENS: { type: 'number', default: 258000, description: 'Max context window tokens' },
+    BAHULAM_IDE_SUMMARIZE_LIMIT: { type: 'number', default: 258000, description: 'IDE context summarization ceiling in tokens' },
     CLAUDE_CODE_AUTO_COMPACT: { type: 'boolean', default: true, description: 'Auto-compact context' },
 
     // UI and Display

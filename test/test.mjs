@@ -789,7 +789,7 @@ assertEqual(DEFAULT_FAST_MODEL, 'deepseek/deepseek-v4-flash', 'Shipped default f
 assertEqual(DEFAULT_PLANNING_MODEL, 'deepseek/deepseek-v4-pro', 'Shipped default planning model');
 assertEqual(readShippedModelDefaults().reasoning, DEFAULT_REASONING_MODEL, 'Reads shipped model defaults');
 assert(SETTINGS_SCHEMA.model === DEFAULT_REASONING_MODEL, 'Default model in schema');
-assert(SETTINGS_SCHEMA.maxContextTokens === 180000, 'Default max context');
+assert(SETTINGS_SCHEMA.maxContextTokens === 258000, 'Default max context');
 assert(SETTINGS_SCHEMA.stream === true, 'Default streaming on');
 assert(typeof SETTINGS_SCHEMA.permissions === 'object', 'Permissions in schema');
 assert(typeof SETTINGS_SCHEMA.hooks === 'object', 'Hooks in schema');

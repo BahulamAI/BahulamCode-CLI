@@ -936,6 +936,7 @@ export class LocalAgent {
             model: this.model,
             fixedPromptTokens,
             explicitThreshold: config.threshold,
+            ideLimit: config.ideLimit,
         });
         const preserve = config.preserve || budget.preserve;
         const estimated = estimateMessagesTokens(messages);

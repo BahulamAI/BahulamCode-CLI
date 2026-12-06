@@ -913,12 +913,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             bahulam_tui::render::selection_page(
                                 &mut selection.snapshot,
                                 selection.area,
-                                frozen,
-                                &expanded,
-                                focused_card,
-                                &theme,
-                                agent_filter.as_deref(),
-                                selection.top,
+                                bahulam_tui::render::SelectionPageOptions {
+                                    model: frozen,
+                                    expanded: &expanded,
+                                    focused: focused_card,
+                                    theme: &theme,
+                                    agent: agent_filter.as_deref(),
+                                    top: selection.top,
+                                },
                             );
                             for cell in &mut selection.snapshot.content {
                                 if cell.symbol().contains('\u{1b}')

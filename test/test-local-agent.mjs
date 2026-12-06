@@ -263,7 +263,7 @@ await test('constrained coding handoff preserves successes and graph evidence ac
     }
 });
 
-await test('180k budget summarizes older discussion and skips repeated evidence-only attempts', async () => {
+await test('258k budget summarizes older discussion and skips repeated evidence-only attempts', async () => {
     const agent = new LocalAgent({apiKey: 'test', toolExecutor: executor, model: 'deepseek-v4-flash-0731'});
     let calls = 0;
     agent._callLLM = async () => {
@@ -272,9 +272,9 @@ await test('180k budget summarizes older discussion and skips repeated evidence-
     };
     const first = {role: 'user', content: 'Preserve compatibility.'};
     const latest = {role: 'user', content: 'Continue from the last check.'};
-    const body = '0123456789'.repeat(73000);
+    const body = '0123456789'.repeat(110000);
     const reduce = agent._reduceContext([first, {role:'assistant', content:body}, latest]);
-    assert.equal((await reduce.next()).value.data.threshold, 180000);
+    assert.equal((await reduce.next()).value.data.threshold, 258000);
     const reduced = (await reduce.next()).value;
     assert.deepEqual(reduced.messages.at(-1), latest);
     const evidence = [first, {role:'assistant', content:[{type:'tool_use', name:'read_file', id:'file', input:{path:'src/routes.ts'}}]},

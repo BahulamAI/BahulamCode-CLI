@@ -40,7 +40,7 @@ export const SETTINGS_SCHEMA = {
     fileCheckpointingEnabled: true,
     promptSuggestionEnabled: true,
     briefMode: false,
-    maxContextTokens: 180000,
+    maxContextTokens: 258000,
     maxOutputTokens: 16384,
     maxTokens: 16384,
     thinkingBudget: 10000,
