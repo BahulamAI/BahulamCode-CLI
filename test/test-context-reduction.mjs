@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   collapseMessages,
+  contextReductionConfig,
   contextPolicy,
   resolveContextBudget,
 } from '../src/core/context-reduction.mjs';
@@ -40,8 +41,10 @@ const flashBudget = resolveContextBudget({
   fixedPromptTokens: 30_000,
 });
 assert.ok(flashBudget.contextLength > 1_000_000);
-assert.equal(flashBudget.threshold, 180_000);
-assert.equal(resolveContextBudget({product: 'ide', model: 'unlisted'}).threshold, 180_000);
+assert.equal(flashBudget.threshold, 258_000);
+assert.equal(resolveContextBudget({product: 'ide', model: 'unlisted'}).threshold, 258_000);
+const customLimit = contextReductionConfig({BAHULAM_IDE_SUMMARIZE_LIMIT: '300000'});
+assert.equal(resolveContextBudget({product: 'ide', model: 'unlisted', ideLimit: customLimit.ideLimit}).threshold, 300_000);
 assert.equal(resolveContextBudget({product: 'ide', contextLength: 1_000_000, explicitThreshold: 160_000}).threshold, 160_000);
 assert.equal(budget.threshold, budget.usableTokens);
 

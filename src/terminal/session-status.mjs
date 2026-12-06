@@ -27,6 +27,7 @@ export function contextStatusRows(session, runtimeMode) {
   const budget = resolveContextBudget({
     model: activeModel, contextLength: limits?.context_length,
     maxOutput: limits?.max_output, explicitThreshold: localPolicy ? config.threshold : null,
+    ideLimit: config.ideLimit,
   });
   const rows = [
     ['Model window', budget.contextLength ? formatTokens(budget.contextLength) + ' tokens' : 'Unknown for current model'],

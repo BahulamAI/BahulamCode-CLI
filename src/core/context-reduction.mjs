@@ -10,6 +10,7 @@ import { findShippedModel } from '../config/model-catalog.mjs';
 
 export const SUMMARY_MARKER = '[Context summary — earlier conversation condensed]';
 export const DISTILLATION_MARKER = '[Context distillation — active ingredients preserved]';
+export const DEFAULT_IDE_SUMMARIZE_LIMIT = 258_000;
 
 const PRODUCT_POLICIES = Object.freeze({
   // workingSetRatio is an optimization budget, not a provider hard limit.
@@ -48,14 +49,19 @@ export function toolPruningPolicy(product = 'ide') {
 
 export function resolveContextBudget({
   product = 'ide', model = null, contextLength = null, maxOutput = null,
-  fixedPromptTokens = 0, explicitThreshold = null,
+  fixedPromptTokens = 0, explicitThreshold = null, ideLimit = DEFAULT_IDE_SUMMARIZE_LIMIT,
 } = {}) {
   const policy = contextPolicy(product);
   const catalog = findShippedModel(model);
   const window = Number(contextLength || catalog?.context_length || 0);
   const output = Number(maxOutput || catalog?.max_output || 0);
   const explicit = Number(explicitThreshold || 0);
-  const defaultLimit = contextProduct(product) === 'ide' ? 180_000 : Infinity;
+  const configuredIdeLimit = Number(ideLimit);
+  const defaultLimit = contextProduct(product) === 'ide'
+    ? Number.isFinite(configuredIdeLimit) && configuredIdeLimit > 0
+      ? Math.floor(configuredIdeLimit)
+      : DEFAULT_IDE_SUMMARIZE_LIMIT
+    : Infinity;
   const limit = Math.min(defaultLimit, explicit > 0 ? Math.floor(explicit) : Infinity);
   if (!Number.isFinite(window) || window <= 0) {
     return { ...policy, threshold: Number.isFinite(limit) ? limit : 160_000,
@@ -81,6 +87,7 @@ export function resolveContextBudget({
 
 export function contextReductionConfig(env = process.env, product = 'ide') {
   const profileName = contextProduct(product).toUpperCase();
+  const ideLimit = Number.parseInt(env.BAHULAM_IDE_SUMMARIZE_LIMIT || '', 10);
   const strategyRaw = String(
     env[`BAHULAM_${profileName}_CONTEXT_STRATEGY`]
       || env.BAHULAM_CONTEXT_STRATEGY
@@ -104,6 +111,7 @@ export function contextReductionConfig(env = process.env, product = 'ide') {
       ? 'summarization'
       : 'distillation',
     threshold: Number.isFinite(threshold) && threshold > 0 ? Math.max(contextProduct(product) === 'ide' ? 1 : 20_000, threshold) : null,
+    ideLimit: Number.isFinite(ideLimit) && ideLimit > 0 ? ideLimit : DEFAULT_IDE_SUMMARIZE_LIMIT,
     preserve: Number.isFinite(preserve) && preserve > 0 ? Math.max(2, preserve) : null,
     sigma: Number.isFinite(sigma) ? Math.max(0.5, Math.min(4, sigma)) : 1.5,
   };
