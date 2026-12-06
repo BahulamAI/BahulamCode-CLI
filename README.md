@@ -67,6 +67,101 @@ The catalog also includes Kimi, Llama, Grok, GLM, and Nemotron. To select a codi
 - **Local workspace.** Run `bahulam workspace open .` to inspect local files in a browser. The CLI keeps session history and configuration under `~/.bahulam/` by default.
 - **MCP sign-in.** Register OAuth servers with `bahulam mcp add <name> --url <url> --oauth`, then run `bahulam mcp login <name>`. API-key servers support a masked `--api-key` prompt or environment references in headers. You can run these from the composer with `!bahulam mcp …`. [Authentication and credential storage](./docs/mcp-authentication.md)
 
+## Local Workbench setup
+
+Use Node.js 20 or later, Git, and a running local Bahulam backend and gateway. Start the web app if you need to sign in. Use your team's platform Compose project and development environment settings. The PowerShell examples below use the workstation ports `18111`, `18180`, and `3100`. Use the published ports on your machine.
+
+After pulling the CLI changes, install the locked dependencies in the CLI checkout. Paste this configuration block into each PowerShell terminal used below and replace the example checkout paths with yours.
+
+```powershell
+$cli = 'C:\src\BahulamCode-CLI'
+$repo = 'C:\src\Bahulam-a2a'
+$sandboxRepo = 'C:\src\Bahulam-OpenSandbox'
+$entry = Join-Path $cli 'src\terminal\main.mjs'
+$env:BAHULAM_HOME = Join-Path $HOME '.bahulam'
+$env:TARANG_ENV = 'local'
+$env:TARANG_BACKEND_URL = 'http://127.0.0.1:18111'
+$env:TARANG_WEB_URL = 'http://localhost:3100'
+$gateway = 'http://127.0.0.1:18180/v1'
+$env:BAHULAM_GATEWAY_URL = $gateway
+```
+
+### Initialize and sign in
+
+```powershell
+Set-Location $cli
+npm.cmd ci
+Remove-Item Env:BAHULAM_GATEWAY_URL -ErrorAction SilentlyContinue
+node $entry workbench init --a2a-only --dir $repo --json
+$env:BAHULAM_GATEWAY_URL = $gateway
+node $entry login
+```
+
+Skip `login` if this Bahulam home already has a valid local session. Repeat initialization for each repo you want to register. The A2A-only option creates the worker and explorer profiles, registry, peer credential, and repository index. Add `--dry-run` to preview that setup. The separate `workbench init` path without `--a2a-only` also configures the workstation Compose profile.
+
+### Start the agents and delegate a task
+
+In terminal 1, start one orchestrator.
+
+```powershell
+Set-Location $cli
+node $entry serve --local --agent orchestrator --port 8777
+```
+
+In terminals 2 and 3, look up the worker for the selected repository.
+
+```powershell
+Set-Location $repo
+$registryPath = Join-Path $env:BAHULAM_HOME 'factory\agent-registry.json'
+$registry = Get-Content -Raw $registryPath | ConvertFrom-Json
+$worker = $registry.agents | Where-Object project_root -eq (Get-Location).Path
+if (-not $worker) { throw 'Run workbench init for this repository first.' }
+$workerPort = ([uri]$worker.agent_card_url).Port
+```
+
+In terminal 2, start the worker. In terminal 3, fetch both Agent Cards and submit the task.
+
+```powershell
+# Terminal 2
+node $entry serve --local --agent worker --port $workerPort
+```
+
+```powershell
+# Terminal 3
+Invoke-RestMethod 'http://127.0.0.1:8777/.well-known/agent-card.json'
+Invoke-RestMethod $worker.agent_card_url
+node $entry workbench delegate $worker.id 'Read README.md and return its first heading.'
+```
+
+The CLI submits the requested worker ID to the orchestrator. The orchestrator looks it up in the registry and uses `RemoteTrigger` to send the task over A2A JSON-RPC. The worker executes the task and returns an artifact. The terminal output includes the orchestrator and worker A2A task IDs. Agent profiles and routing survive a restart. A2A task history currently lives in the agent processes' memory.
+
+### Build or refresh OpenSandbox and the dashboard
+
+From the OpenSandbox checkout, start the server and rebuild the one-shot wrapper after pulling its changes.
+
+```powershell
+Set-Location $sandboxRepo
+docker compose up -d --build sandbox-server
+docker compose build wrapper
+Invoke-RestMethod 'http://127.0.0.1:8090/health'
+```
+
+Stop the conversational worker with `Ctrl+C`. From the registered repo in terminal 2, start a sandbox worker on the same port. From terminal 3, submit an explicit command.
+
+```powershell
+# Terminal 2
+node $entry serve --local --agent worker --port $workerPort --sandbox-compose (Join-Path $sandboxRepo 'docker-compose.yml')
+```
+
+```powershell
+# Terminal 3
+node $entry workbench exec $worker.id 'head -n 1 README.md'
+```
+
+The result includes the pinned Git revision, sandbox ID, stdout, stderr, and exit code. Restart the CLI agent terminals after updating the CLI. The OpenSandbox wrapper runs in a fresh container for each `workbench exec`. For dashboard source changes, rebuild the dashboard service with your existing Compose project. If you use the standalone local dashboard Compose file, run `docker compose -f docker-compose.dashboard.local.yml up -d --build deployment-dashboard` from the dashboard checkout with its local environment configured.
+
+The [Control Plane integration notes](docs/workbench-control-plane-integration.md) describe the managed lifecycle and the current test adapter. Run `node --test test/test-managed-a2a.mjs` from the CLI checkout to exercise that adapter with a test orchestrator and workers. Managed end-to-end verification requires the canonical service, schemas, and development credentials.
+
 ## Documentation and development
 
 - [Getting started](https://docs.bahulam.ai/getting-started) · [All commands](https://docs.bahulam.ai/code/commands) · [Troubleshooting](https://docs.bahulam.ai/troubleshooting)

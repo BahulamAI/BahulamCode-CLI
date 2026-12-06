@@ -12,6 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { parseAgentDefinition } from './parser.mjs';
+import { bahulamHome } from '../core/paths.mjs';
 
 export class AgentLoader {
     constructor() {
@@ -27,7 +28,7 @@ export class AgentLoader {
     load(cwd = process.cwd()) {
         this.searchPaths = [
             path.join(cwd, '.bahulam', 'agents'),
-            path.join(process.env.HOME || '', '.bahulam', 'agents'),
+            path.join(bahulamHome(), 'agents'),
         ];
 
         for (const dir of this.searchPaths) {

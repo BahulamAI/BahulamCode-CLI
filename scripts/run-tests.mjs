@@ -154,6 +154,7 @@ const UNIT_TESTS = [
 // Spawn real processes, bind sockets, or test multi-process coordination.
 // Require no external services but do require a working OS environment.
 const INTEGRATION_TESTS = [
+    'test/test-managed-a2a.mjs',
     'test/test-tui-capabilities.mjs', // requires the compiled Rust binary
     'test/test-followup-repl.mjs',
     'test/test-socket-server.mjs',
