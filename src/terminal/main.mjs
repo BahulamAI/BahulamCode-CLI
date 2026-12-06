@@ -174,28 +174,31 @@ async function main() {
   }
 
   // ── Telemetry bootstrap ──
-  const _auth = new Auth();
-  const _creds = _auth.loadCredentials();
-  telemetry.configure(_creds.backendUrl, _creds.token);
+  // Workbench setup is standalone-first (PRD-122 rev 4): never phone home.
+  if (subcommand !== 'workbench' && process.env.BAHULAM_WORKBENCH_SETUP !== '1') {
+    const _auth = new Auth();
+    const _creds = _auth.loadCredentials();
+    telemetry.configure(_creds.backendUrl, _creds.token);
 
-  // Fire install_first_run on first ever CLI invocation
-  if (detectInstallFirstRun()) {
-    telemetry.track('install_first_run', { version: process.env.npm_package_version || '' });
-  }
-
-  // Check day7_return — fire once per install
-  const configDir_ = bahulamHome();
-  const installMarker_ = path.join(configDir_, '.install_marker');
-  const returnFiredPath_ = path.join(configDir_, '.return_fired');
-  try {
-    if (fs.existsSync(installMarker_) && !fs.existsSync(returnFiredPath_)) {
-      const installTime = parseInt(fs.readFileSync(installMarker_, 'utf-8').trim(), 10);
-      if (!isNaN(installTime) && Date.now() - installTime >= 7 * 24 * 60 * 60 * 1000) {
-        telemetry.track('day7_return', {});
-        fs.writeFileSync(returnFiredPath_, '1', { mode: 0o600 });
-      }
+    // Fire install_first_run on first ever CLI invocation
+    if (detectInstallFirstRun()) {
+      telemetry.track('install_first_run', { version: process.env.npm_package_version || '' });
     }
-  } catch {}
+
+    // Check day7_return — fire once per install
+    const configDir_ = bahulamHome();
+    const installMarker_ = path.join(configDir_, '.install_marker');
+    const returnFiredPath_ = path.join(configDir_, '.return_fired');
+    try {
+      if (fs.existsSync(installMarker_) && !fs.existsSync(returnFiredPath_)) {
+        const installTime = parseInt(fs.readFileSync(installMarker_, 'utf-8').trim(), 10);
+        if (!isNaN(installTime) && Date.now() - installTime >= 7 * 24 * 60 * 60 * 1000) {
+          telemetry.track('day7_return', {});
+          fs.writeFileSync(returnFiredPath_, '1', { mode: 0o600 });
+        }
+      }
+    } catch {}
+  }
 
   if (subcommand === 'dashboard') {
     // Try to open the live daemon's HTTP dashboard first
@@ -242,6 +245,43 @@ async function main() {
   if (subcommand === 'graph') {
     const { runGraphCommand } = await import('../graph/viewer.mjs');
     await runGraphCommand(subcommandArgs);
+    return;
+  }
+
+  if (subcommand === 'workbench') {
+    if (['send', 'delegate', 'exec'].includes(subcommandArgs[0])) {
+      const { readWorkbenchRegistry, RemoteTriggerTool } = await import('../tools/remote-trigger.mjs');
+      const [action, agentId, ...words] = subcommandArgs;
+      if (!agentId || !words.length) throw new Error(`Usage: bahulam workbench ${action} <agent-id> <instruction>`);
+      const delegateTo = action === 'send' ? undefined : agentId;
+      const operation = action === 'exec' ? 'sandbox-exec' : undefined;
+      const target = delegateTo ? 'orchestrator' : agentId;
+      const agent = readWorkbenchRegistry().find(entry => entry.id === target);
+      if (!agent?.agent_card_url) throw new Error(`No Workbench agent registered with ID '${target}'.`);
+      const result = await RemoteTriggerTool.call({ endpoint: agent.agent_card_url, task: words.join(' '), protocol: 'a2a', delegateTo, operation });
+      process.stdout.write(`${result}\n`);
+      if (result.startsWith('A2A error:')) process.exitCode = 1;
+      return;
+    }
+    if (subcommandArgs[0] !== 'init') {
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n');
+      process.exitCode = 2;
+      return;
+    }
+    const { runWorkbenchInit } = await import('../factory/index.mjs');
+    await runWorkbenchInit(subcommandArgs.slice(1));
+    return;
+  }
+
+  if (subcommand === 'factory') {
+    process.stderr.write("Unknown command 'factory'. Use `bahulam workbench init`.\n");
+    process.exitCode = 2;
+    return;
+  }
+
+  if (subcommand === 'serve') {
+    const { main } = await import('../a2a/serve.mjs');
+    await main(subcommandArgs);
     return;
   }
 
@@ -369,6 +409,11 @@ async function main() {
     bahulam login                  Sign in via browser
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
+    bahulam workbench init         One-shot local Workbench + agent config setup (PRD-122 rev 4)
+    bahulam workbench send <id> <task>  Submit a task to a registered A2A agent
+    bahulam workbench delegate <id> <task>  Route a task through the orchestrator to a registered worker
+    bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
+    bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (use --local for local Gateway login)
     bahulam mcp add <name> ...     Register an MCP server
     bahulam mcp list               List registered MCP servers
     bahulam mcp login <name>      Browser sign-in for a registered MCP server
