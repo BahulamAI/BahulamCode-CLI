@@ -2429,26 +2429,30 @@ fn browser_card_rows(
 }
 
 /// Paint a frozen transcript page for drag selection without changing live hit targets.
+pub struct SelectionPageOptions<'a> {
+    pub model: &'a Model,
+    pub expanded: &'a HashSet<usize>,
+    pub focused: usize,
+    pub theme: &'a str,
+    pub agent: Option<&'a str>,
+    pub top: usize,
+}
+
 pub fn selection_page(
     buffer: &mut ratatui::buffer::Buffer,
     area: Rect,
-    model: &Model,
-    expanded: &HashSet<usize>,
-    focused: usize,
-    theme: &str,
-    agent: Option<&str>,
-    top: usize,
+    options: SelectionPageOptions<'_>,
 ) {
     use ratatui::widgets::Widget;
     ratatui::widgets::Clear.render(area, buffer);
     let rows = transcript_lines(
-        model,
-        expanded,
-        Some(focused),
-        palette(theme),
+        options.model,
+        options.expanded,
+        Some(options.focused),
+        palette(options.theme),
         area.width as usize,
-        agent,
-        top,
+        options.agent,
+        options.top,
         area.height as usize,
     )
     .into_iter()
