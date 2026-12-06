@@ -1262,7 +1262,10 @@ fn thinking_phases_follow_tools_and_replace_iteration_status_without_losing_reas
             .unwrap();
     }
     assert!(mid.thinking("main"));
-    assert_eq!(mid.live_thinking_line(), Some("Actual reasoning continues."));
+    assert_eq!(
+        mid.live_thinking_line(),
+        Some("Actual reasoning continues.")
+    );
     for inline in [true, false] {
         let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
         terminal
