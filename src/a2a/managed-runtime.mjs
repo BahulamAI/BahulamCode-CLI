@@ -13,7 +13,10 @@ export function createManagedRuntime(adapter, entry) {
     const identity = Object.freeze({
         agentId: entry.id,
         processInstanceId: randomUUID(),
-        role: entry.kind,
+        // entry.kind is the *root* kind (repository/standalone/documentation/
+        // orchestrator); agent_slug is the agent *role* (worker/orchestrator)
+        // the registration contract actually expects.
+        role: entry.agent_slug,
         agentCardUrl: entry.agent_card_url,
     });
 

@@ -383,6 +383,7 @@ class AbortError extends Error {
 /** CLI entry. */
 export async function main(argv = process.argv.slice(2)) {
     const opts = { agent: null, workflow: null, port: 8777, host: '127.0.0.1' };
+    let useControlPlane = false;
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--agent') opts.agent = argv[++i];
@@ -391,8 +392,13 @@ export async function main(argv = process.argv.slice(2)) {
         else if (a === '--host') opts.host = argv[++i];
         else if (a === '--local') opts.local = true;
         else if (a === '--sandbox-compose') opts.sandboxCompose = argv[++i];
+        else if (a === '--control-plane') useControlPlane = true;
         else if (a === 'serve') { /* subcommand token */ }
         else throw new Error(`Unknown serve flag: ${a}`);
+    }
+    if (useControlPlane) {
+        const { createControlPlaneHttpAdapter } = await import('./control-plane-client.mjs');
+        opts.controlPlane = createControlPlaneHttpAdapter();
     }
     await runA2AServer(opts);
 }
