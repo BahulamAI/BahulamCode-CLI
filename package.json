@@ -19,6 +19,8 @@
   ],
   "scripts": {
     "start": "node src/terminal/main.mjs",
+    "workbench:setup": "node src/terminal/main.mjs workbench init",
+    "serve": "node src/terminal/main.mjs serve",
     "test": "node scripts/run-tests.mjs",
     "test:unit": "node scripts/run-tests.mjs --unit",
     "test:integration": "node scripts/run-tests.mjs --integration",
@@ -76,7 +78,9 @@
     "url": "git+https://github.com/BahulamAI/BahulamCode-CLI.git"
   },
   "dependencies": {
+    "@a2a-js/sdk": "^1.3.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^4.22.3",
     "js-yaml": "^5.4.1",
     "mermaid": "^11.17.2",
     "monaco-editor": "^0.56.0",
