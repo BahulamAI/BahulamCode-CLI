@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workbench Activity · Bahulam</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+  <aside class="rail" aria-label="Workbench navigation">
+    <a class="brand" href="/" aria-label="Bahulam Workbench"><span class="brand-mark" aria-hidden="true">✳</span><span>Bahulam<small>WORKBENCH</small></span></a>
+    <nav><a href="#activity" class="nav-current">Overview</a><a href="#usage">Usage</a><a href="#capabilities">Capabilities</a><a href="#context">Context</a></nav>
+    <div class="rail-foot">Local Workbench</div>
+  </aside>
+  <main id="activity">
+    <header class="page-head"><h1>Workbench activity</h1><div class="freshness"><span id="connection" class="badge">Connecting</span><small id="refresh-time"></small></div></header>
+    <p id="connection-error" class="notice error" role="status" hidden></p>
+    <section class="stats" aria-label="Observed activity totals">
+      <div><span>Agents online</span><strong id="online-count">—</strong><small id="registered-count">Registered endpoints</small></div>
+      <div><span>Observed tasks</span><strong id="task-count">—</strong><small id="handoff-count">A2A handoffs</small></div>
+      <div><span>Reported tokens</span><strong id="token-count">—</strong><small>Input + output</small></div>
+      <div><span>Reported cost</span><strong id="cost-total">—</strong><small id="cost-coverage">Awaiting model responses</small></div>
+    </section>
+    <section id="usage" class="panel usage-panel" aria-labelledby="usage-title">
+      <header class="panel-head"><h2 id="usage-title">Model usage</h2><label for="usage-scope">Scope</label><select id="usage-scope"><option value="task">Selected task</option><option value="recent">All recent runs</option></select></header>
+      <div class="usage-stats">
+        <div><span>Calls</span><strong id="usage-calls">—</strong></div>
+        <div><span>Cache hit rate</span><strong id="cache-rate">—</strong><meter id="cache-meter" min="0" max="1" hidden></meter><small id="cache-coverage"></small></div>
+        <div><span>Cache read</span><strong id="cache-read">—</strong></div>
+        <div><span>Cache write</span><strong id="cache-write">—</strong></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Agent</th><th scope="col">Model</th><th scope="col">Calls</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cached input</th><th scope="col">Reported cost</th></tr></thead>
+          <tbody id="models"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="capabilities" aria-labelledby="capabilities-title">
+      <div class="section-head"><h2 id="capabilities-title">Capabilities</h2><span id="capability-scope"></span></div>
+      <div id="capability-panels" class="capability-panels"></div>
+    </section>
+    <section id="agents" class="agents-section" aria-labelledby="agents-title"><div class="section-head"><h2 id="agents-title">Agents</h2><span>Registry + Agent Card health</span></div><div id="agent-list" class="agent-list"></div></section>
+    <section id="context" class="panel" aria-labelledby="context-title">
+      <header class="panel-head"><h2 id="context-title">Task context</h2><label for="run-select">Task run</label><select id="run-select"><option value="">No tasks yet</option></select></header>
+      <div id="run-context" class="run-context"></div>
+      <div id="context-records" class="context-records"></div>
+    </section>
+    <details class="panel trace-panel">
+      <summary>Task timeline and event details</summary>
+      <div class="workspace">
+      <section class="panel timeline-panel" aria-labelledby="timeline-title">
+        <header class="panel-head"><h2 id="timeline-title">Task timeline</h2></header>
+        <ol id="timeline" class="timeline"></ol>
+        <p id="empty-message" class="empty">Run a Workbench task to see the handoff here.</p>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="detail-title"><header class="panel-head"><h2 id="detail-title">Event details</h2><span id="detail-role" class="muted"></span></header><div id="details" class="details"><p class="empty">Select an event to inspect its recorded details.</p></div></section>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

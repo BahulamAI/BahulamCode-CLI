@@ -36,3 +36,18 @@ export function normalizeUsage(usage) {
             ?? 0,
     };
 }
+
+/** Gateway prompt_tokens include cached tokens. Separate provider cache counts
+ * cannot establish that denominator without an inclusive prompt total. */
+export function gatewayCacheUsage(usage) {
+    const details = usage?.prompt_tokens_details;
+    const read = usage?.cache_read_input_tokens ?? usage?.cache_read_tokens ?? usage?.prompt_cache_hit_tokens
+        ?? details?.cached_tokens ?? details?.prompt_cache_hit_tokens;
+    const write = usage?.cache_creation_input_tokens ?? usage?.cache_creation_tokens ?? usage?.cache_write_input_tokens
+        ?? details?.cache_write_tokens ?? details?.cache_creation_input_tokens ?? details?.cache_creation_tokens;
+    const count = value => Number.isFinite(value) && value >= 0 ? value : null;
+    const prompt = count(usage?.prompt_tokens);
+    const separateInput = usage?.input_tokens != null || usage?.total_input_tokens != null;
+    return { read: count(read), write: count(write),
+        prompt: !separateInput && count(read) !== null && prompt > 0 && read <= prompt ? prompt : null };
+}

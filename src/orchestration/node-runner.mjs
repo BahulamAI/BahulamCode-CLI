@@ -74,10 +74,13 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     systemPromptOverride: effectiveAgent.prompt || effectiveAgent.system_prompt || null,
     maxTurns: effectiveAgent.max_iterations || null,
     extraToolSchemas,
+    onModelUsage: ctx.onModelUsage,
   });
   if (options.signal) options.signal.addEventListener('abort', () => localAgent.cancel?.(), { once: true });
 
-  yield* namespaceNodeEvents(localAgent.execute(instruction, instructionContext(loadProjectContext({ cwd: ctx.cwd || process.cwd() }), ctx.toolExecutor.getAgentContext?.())), { node, runId: options.runId });
+  const projectContext = loadProjectContext({ cwd: ctx.cwd || process.cwd() });
+  ctx.onInstructionFiles?.(projectContext.files.filter(file => file.label === 'AGENTS.md' && file.content));
+  yield* namespaceNodeEvents(localAgent.execute(instruction, instructionContext(projectContext, ctx.toolExecutor.getAgentContext?.())), { node, runId: options.runId });
 }
 
 // A job node runs a process instead of an LLM. It blocks its graph edge

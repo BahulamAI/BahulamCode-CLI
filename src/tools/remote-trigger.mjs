@@ -53,7 +53,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask });
         }
 
         try {
@@ -98,7 +98,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -143,9 +143,12 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
                     ...(delegateTo && { workbenchWorkerId: delegateTo }),
                     ...(operation && { workbenchOperation: operation }),
                     ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
+                    ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
                 },
             }),
         }, { signal: controller.signal });
+        const taskResult = result?.task || result;
+        onTask?.({ childTaskId: taskResult?.id, state: TaskState[taskResult?.status?.state] });
 
         if (fireAndForget) {
             const taskId = result?.task?.id || result?.id || 'accepted';

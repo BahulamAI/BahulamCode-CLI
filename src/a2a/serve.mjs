@@ -23,6 +23,8 @@ import { readWorkbenchRegistry, RemoteTriggerTool } from '../tools/remote-trigge
 import { matchesWorkbenchPeerToken, readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
 import { runSandboxCommand } from '../factory/sandbox-execution.mjs';
 import { createManagedRuntime } from './managed-runtime.mjs';
+import { createRunJournal } from '../factory/run-journal.mjs';
+import { traceDocumentTools } from '../factory/document-audit.mjs';
 
 /**
  * `bahulam serve --agent <slug> | --workflow <name> [--port N]`
@@ -54,6 +56,15 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     }
     const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host) : null;
     const managed = controlPlane ? createManagedRuntime(controlPlane, registeredAgent) : null;
+    let observe = () => {};
+    if (local && !workflow && ['orchestrator', 'worker'].includes(agent)) {
+        try {
+            const discovered = registeredAgent ?? findLocalAgent(agent, port, host);
+            observe = createRunJournal(discovered.id, managed ? 'managed' : sandboxCompose ? 'sandbox' : 'local');
+        } catch {
+            // Unregistered local servers can continue without a Workbench journal.
+        }
+    }
     const modelOptions = serveModelOptions(local, host);
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
@@ -72,6 +83,11 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
             const { workbenchDispatchRef, ...publicMetadata } = userMessage.metadata || {};
             let attempt = null;
             let executionError = null;
+            let failureKind = null;
+            const targetWorkerId = shortIdentifier(publicMetadata.workbenchWorkerId);
+            const parentTaskId = shortIdentifier(publicMetadata.workbenchParentTaskId);
+            const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, ...fields });
+            trace('task.submitted', { targetWorkerId, operation: publicMetadata.workbenchOperation === 'sandbox-exec' ? 'sandbox-exec' : 'delegate' });
             const signal = new AbortController();
             const check = () => {
                 if (cancelledSet.has(taskId)) throw new AbortError('cancel requested');
@@ -83,9 +99,14 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
             const finish = async (ok, output) => {
                 if (attempt) {
                     try { await managed.record(attempt, ok ? 'completed' : 'failed'); }
-                    catch (error) { events.done(false, error.message); return; }
+                    catch (error) {
+                        const artifactId = events.done(false, error.message);
+                        trace('task.failed', { reason: 'event_not_acknowledged', hasArtifact: Boolean(artifactId), artifactId });
+                        return;
+                    }
                 }
-                events.done(ok, output);
+                const artifactId = events.done(ok, output);
+                trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
             try {
@@ -95,23 +116,34 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 if (managed) {
                     attempt = await managed.claim({ dispatchRef: workbenchDispatchRef, taskId, instruction, workerId, operation });
                     await managed.record(attempt, 'started');
+                    trace('task.authorized', { runId: attempt.runId, controlTaskId: attempt.taskId, attemptId: attempt.attemptId });
                 } else if (workbenchDispatchRef !== undefined) {
                     throw new Error('This Workbench agent is not running in managed mode.');
                 }
+                trace('task.started');
                 if (workerId !== undefined) {
                     if (!local || agent !== 'orchestrator') throw new Error('Workbench delegation requires the local orchestrator.');
                     const worker = readWorkbenchRegistry().find(entry => entry.id === workerId && entry.kind === 'repository');
                     if (!worker?.agent_card_url) throw new Error('The requested Workbench worker is not registered.');
                     const dispatchRef = managed ? await managed.authorizeDelegation(attempt, workerId, instruction, operation) : undefined;
                     check();
-                    const output = await RemoteTriggerTool.call({ endpoint: worker.agent_card_url, task: instruction, protocol: 'a2a', operation, dispatchRef });
+                    trace('handoff.sent', { targetWorkerId: worker.id });
+                    let receipt;
+                    const output = await RemoteTriggerTool.call({ endpoint: worker.agent_card_url, task: instruction, protocol: 'a2a', operation,
+                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; } });
                     check();
-                    await finish(!output.startsWith('A2A error:'), output);
+                    const ok = !output.startsWith('A2A error:');
+                    trace(ok ? 'handoff.returned' : 'handoff.failed', { targetWorkerId: worker.id, ...receipt });
+                    if (!ok) failureKind = 'handoff_failed';
+                    await finish(ok, output);
                     return;
                 }
                 if (sandboxCompose || operation === 'sandbox-exec') {
                     if (!sandboxCompose || operation !== 'sandbox-exec') throw new Error('Use workbench exec with a sandbox-enabled worker.');
+                    failureKind = 'sandbox_execution_failed';
+                    trace('sandbox.started');
                     const result = await runSandboxCommand({ cwd, composeFile: sandboxCompose, command: instruction, signal: signal.signal });
+                    trace('sandbox.finished', { sandboxId: result.sandbox_id, revision: result.revision, exitCode: result.exit_code, durationMs: result.duration_ms });
                     check();
                     await finish(result.exit_code === 0 && result.status === 'passed', JSON.stringify(result));
                     return;
@@ -130,8 +162,29 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                     listLocalWorkflows: () => listLocalWorkflows(cwd),
                     renderEvent: (event) => {
                         if (event.type === 'error') executionError = event.data?.message || 'Agent execution failed';
+                        if (event.type === 'tool_call' || event.type === 'tool_done') {
+                            const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer } = event.data || {};
+                            const toolName = tool?.toLowerCase();
+                            trace(event.type === 'tool_call' ? 'tool.started' : 'tool.finished', {
+                                tool: shortIdentifier(tool), callId: shortIdentifier(call_id), durationMs: numberOrNull(duration_ms),
+                                success: typeof success === 'boolean' ? success : undefined,
+                                skill: toolName === 'skill' || toolName === 'skill_view' ? shortIdentifier(args?.skill || args?.name) : undefined,
+                                subagent: toolName === 'delegate' ? shortIdentifier(delegatedAgent?.slug || args?.agent || args?.slug || args?.name || args?.sub_agent) : undefined,
+                                mcpServer: shortIdentifier(mcpServer),
+                            });
+                            if (event.type === 'tool_done') traceDocumentTools(trace, event.data);
+                        }
                         events.render(event, check);
                     },
+                    onInstructionFiles: files => trace('context.instructions', {
+                        files: files.map(file => ({ path: file.path, hash: file.hash })),
+                    }),
+                    onModelUsage: ({ requestedModel, reportedModel, usage, cache }) => trace('model.response', {
+                        requestedModel: shortIdentifier(requestedModel), reportedModel: shortIdentifier(reportedModel),
+                        inputTokens: numberOrNull(usage?.input_tokens), outputTokens: numberOrNull(usage?.output_tokens),
+                        cacheReadTokens: numberOrNull(cache?.read), cacheWriteTokens: numberOrNull(cache?.write),
+                        cachePromptTokens: numberOrNull(cache?.prompt), costUsd: numberOrNull(usage?.cost),
+                    }),
                     ...modelOptions,
                     sessionId: `a2a_${taskId}`,
                     defaultModel: null,
@@ -140,7 +193,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
 
                 if (!outcome.dispatched) {
                     if (managed) await finish(false, outcome.reason || 'agent not found');
-                    else events.fail(outcome.reason || 'agent not found');
+                    else { trace('task.failed', { reason: 'agent_not_found' }); events.fail(outcome.reason || 'agent not found'); }
                     return;
                 }
                 const result = outcome.result || {};
@@ -148,6 +201,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 await finish(ok, executionError || result.output || '');
             } catch (err) {
                 if (err?.name === 'AbortError') {
+                    trace('task.canceled');
                     events.cancel();
                 } else {
                     await finish(false, err?.message || String(err));
@@ -179,12 +233,37 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 catch (error) { server.close(() => reject(error)); return; }
                 ready = true;
             }
+            observe('agent.online');
+            if (registeredAgent || (local && !workflow)) {
+                try {
+                    const { loadSettings } = await import('../config/settings.mjs');
+                    const settings = await loadSettings();
+                    const mcp = [
+                        ...Object.keys(settings.mcpServers || {}),
+                        ...pluginRegistry.listMcpServers().map(server => server.name),
+                    ];
+                    const names = values => [...new Set(values.map(shortIdentifier).filter(Boolean))].sort();
+                    observe('agent.capabilities', {
+                        subagents: names(toolExecutor.listRunnables().filter(item => item.slug !== agent).map(item => item.slug)),
+                        skills: names(toolExecutor.listSkills().map(skill => skill.name)),
+                        mcpServers: names(mcp),
+                    });
+                } catch { /* Inventory must not prevent the agent from starting. */ }
+            }
             emit(`[bahulam:a2a] ${agent ? `agent:${agent}` : `workflow:${workflow}`} on http://${host}:${port} (A2A v${A2A_PROTOCOL_VERSION})`);
             emit(`[bahulam:a2a] Agent card: http://${host}:${port}/${AGENT_CARD_PATH}`);
             resolve(server);
         });
         server.once('error', reject);
     });
+}
+
+function shortIdentifier(value) {
+    return typeof value === 'string' && /^[a-zA-Z0-9_./:@+\-%]{1,160}$/.test(value) ? value : undefined;
+}
+
+function numberOrNull(value) {
+    return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function findLocalAgent(agent, port, host) {
@@ -250,11 +329,12 @@ function serverEvents(eventBus, taskId, contextId) {
             }
         },
         done(ok, output) {
+            const artifactId = output ? crypto.randomUUID() : undefined;
             if (output) {
                 eventBus.publish(AgentEvent.artifactUpdate({
                     ...base,
                     artifact: {
-                        artifactId: crypto.randomUUID(),
+                        artifactId,
                         name: 'Result',
                         description: 'Agent result',
                         parts: [{ content: { $case: 'text', value: output }, metadata: undefined, filename: '', mediaType: 'text/plain' }],
@@ -271,6 +351,7 @@ function serverEvents(eventBus, taskId, contextId) {
                 status: { state: ok ? TaskState.TASK_STATE_COMPLETED : TaskState.TASK_STATE_FAILED, timestamp: new Date().toISOString(), message: undefined },
                 metadata: undefined,
             }));
+            return artifactId;
         },
         fail(message) {
             eventBus.publish(AgentEvent.statusUpdate({

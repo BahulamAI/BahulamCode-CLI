@@ -118,6 +118,7 @@ export class SkillInstaller {
             const { skillsDir, lockFile } = this.paths(scope);
             const lock = readJson(lockFile, { version: 1, skills: {} });
             const installed = [];
+            const created = [];
             fs.mkdirSync(skillsDir, { recursive: true });
 
             const plans = [];
@@ -150,8 +151,10 @@ export class SkillInstaller {
             }
 
             for (const { skillDir, content, name, destination } of plans) {
-                if (fs.existsSync(destination)) fs.rmSync(destination, { recursive: true, force: true });
+                const exists = fs.existsSync(destination);
+                if (exists) fs.rmSync(destination, { recursive: true, force: true });
                 copyDirectory(skillDir, destination);
+                if (!exists) created.push(name);
 
                 const digest = crypto.createHash('sha256')
                     .update(content)
@@ -167,7 +170,7 @@ export class SkillInstaller {
                 installed.push(name);
             }
             writeJson(lockFile, lock);
-            return { installed, scope, lock_file: lockFile };
+            return { installed, created, scope, lock_file: lockFile };
         } finally {
             fs.rmSync(tempRoot, { recursive: true, force: true });
         }

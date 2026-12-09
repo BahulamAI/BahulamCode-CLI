@@ -1608,6 +1608,7 @@ export function createToolExecutor({
             wrapped.output = wrapped.output.replace(filePath, () => resultPath(filePath, args.project_id));
             const after = readTextIfExists(filePath);
             attachFileDiff(wrapped, filePath, before, after, args.project_id);
+            if (wrapped.file_diff && fs.existsSync(filePath)) wrapped.file_diff.created = !existedBefore;
             updateProjectIndex(filePath, {
                 contentChanged: before !== after,
                 structureChanged: !existedBefore && fs.existsSync(filePath),
@@ -1669,7 +1670,9 @@ export function createToolExecutor({
 
                     await occRegistry.call('write_file', { file_path: filePath, content });
                     const after = readTextIfExists(filePath);
-                    diffs.push(buildResultFileDiff(filePath, before, after, file.project_id ?? args.project_id));
+                    const diff = buildResultFileDiff(filePath, before, after, file.project_id ?? args.project_id);
+                    if (fs.existsSync(filePath)) diff.created = !existedBefore;
+                    diffs.push(diff);
                     updateProjectIndex(filePath, {
                         contentChanged: before !== after,
                         structureChanged: !existedBefore && fs.existsSync(filePath),

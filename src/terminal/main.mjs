@@ -249,6 +249,16 @@ async function main() {
   }
 
   if (subcommand === 'workbench') {
+    if (subcommandArgs[0] === 'logs') {
+      const { printWorkbenchLogs } = await import('../factory/workbench-logs.mjs');
+      printWorkbenchLogs(subcommandArgs.slice(1));
+      return;
+    }
+    if (subcommandArgs[0] === 'dashboard') {
+      const { runWorkbenchDashboard } = await import('../factory/dashboard.mjs');
+      await runWorkbenchDashboard(subcommandArgs.slice(1));
+      return;
+    }
     if (['send', 'delegate', 'exec'].includes(subcommandArgs[0])) {
       const { readWorkbenchRegistry, RemoteTriggerTool } = await import('../tools/remote-trigger.mjs');
       const [action, agentId, ...words] = subcommandArgs;
@@ -412,6 +422,8 @@ async function main() {
     bahulam workbench init         One-shot local Workbench + agent config setup (PRD-122 rev 4)
     bahulam workbench send <id> <task>  Submit a task to a registered A2A agent
     bahulam workbench delegate <id> <task>  Route a task through the orchestrator to a registered worker
+    bahulam workbench dashboard         View local A2A agents, tasks and observed usage
+    bahulam workbench logs [--task <id>] [--agent <id>]  Read recent Workbench events in the terminal
     bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
     bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (use --local for local Gateway login)
     bahulam mcp add <name> ...     Register an MCP server

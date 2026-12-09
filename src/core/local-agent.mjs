@@ -30,7 +30,7 @@ import {
     resolveContextBudget,
 } from './context-reduction.mjs';
 import { providerErrorMessage, gatewayFailure, completionFailure } from './provider-error.mjs';
-import { normalizeUsage } from './usage-normalization.mjs';
+import { gatewayCacheUsage, normalizeUsage } from './usage-normalization.mjs';
 import { fetchWithRetry, RequestError, requestErrorData } from './request-retry.mjs';
 
 // Single source of truth for the agent-loop turn cap. Previously duplicated
@@ -342,6 +342,7 @@ export class LocalAgent {
         // to the model.
         extraToolSchemas = [],
         summarizerModel = null,
+        onModelUsage = null,
     }) {
         this.apiKey = apiKey;
         this.openRouterKey = openRouterKey;
@@ -361,6 +362,7 @@ export class LocalAgent {
         this.stagnationDetection = stagnationDetection;
         this.stagnationThreshold = stagnationThreshold;
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
+        this.onModelUsage = onModelUsage;
         this.summarizerModel = summarizerModel
             || process.env.BAHULAM_SUMMARIZE_MODEL
             || process.env.BAHULAM_CHAT_SUMMARIZER_MODEL
@@ -385,7 +387,8 @@ export class LocalAgent {
         const startTime = Date.now();
         let toolCount = 0;
         const usageTotals = { input_tokens: 0, output_tokens: 0, byModel: new Map() };
-        const addUsage = (model, usage) => {
+        const addUsage = (model, usage, reportedModel = null, cache = null) => {
+            this.onModelUsage?.({ requestedModel: model, reportedModel, usage, cache });
             this.promptCache.updateStats(usage);
             const row = usageTotals.byModel.get(model) || {
                 model, role: model === this.model ? 'local' : 'summarizer',
@@ -526,8 +529,8 @@ export class LocalAgent {
 
             if (usage) {
                 usageTotals.lastRequestInput = usage.input_tokens;
-                addUsage(this.model, usage);
-            }
+                addUsage(this.model, usage, response.reportedModel, response.cache);
+            } else this.onModelUsage?.({ requestedModel: this.model, reportedModel: response.reportedModel, usage: null });
 
             // Process content blocks
             let hasToolUse = false;
@@ -750,6 +753,8 @@ export class LocalAgent {
             content,
             stopReason: data.choices?.[0]?.finish_reason || null,
             usage: normalizeUsage(data.usage),
+            reportedModel: typeof data.model === 'string' ? data.model : null,
+            cache: gatewayCacheUsage(data.usage),
         };
     }
 

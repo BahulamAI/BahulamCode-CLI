@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findPlatformVars, parseEnvFile } from './env.mjs';
 import { bahulamHome, projectHash } from '../core/paths.mjs';
+import { createRunJournal } from './run-journal.mjs';
 
 const GENERATED_AGENT_FILES = {
     'worker.json': {
@@ -123,11 +124,23 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
     for (const plan of filePlans) writeManagedFile(plan.file, plan.content, { ...plan.options, dryRun: true });
     for (const plan of jsonPlans) writeManagedJson(plan.file, plan.value, { dryRun: true });
     if (!dryRun) {
-        for (const plan of filePlans) writeManagedFile(plan.file, plan.content, plan.options);
+        const profiles = new Map([
+            [orchestratorPath, 'orchestrator'],
+            ...Object.keys(GENERATED_AGENT_FILES).map(filename => [path.join(repoAgentDir, filename), path.basename(filename, '.json')]),
+        ]);
+        const configuredProfiles = [];
+        for (const plan of filePlans) {
+            const existed = fs.existsSync(plan.file);
+            const changed = writeManagedFile(plan.file, plan.content, plan.options);
+            if (profiles.has(plan.file)) {
+                configuredProfiles.push({ name: profiles.get(plan.file), action: changed ? (existed ? 'updated' : 'created') : 'preserved' });
+            }
+        }
         for (const plan of jsonPlans) writeManagedJson(plan.file, plan.value);
         if (orchestratorPlan.migrateLegacy) {
             fs.renameSync(orchestratorPlan.legacyPath, orchestratorPlan.legacyBackupPath);
         }
+        createRunJournal(`repo-${hash}`, 'init')('workbench.configured', { profiles: configuredProfiles });
     }
     const writes = [...filePlans.map(plan => plan.file), ...jsonPlans.map(plan => plan.file)];
 

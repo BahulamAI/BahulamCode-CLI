@@ -30,7 +30,7 @@ export function completeCliWords(words = []) {
   } else if (previous === 'workspace' || previous === 'workspaces' || previous === 'local') {
     candidates = ['open', 'list', 'stop'];
   } else if (previous === 'workbench') {
-    candidates = ['init', 'send', 'delegate', 'exec'];
+    candidates = ['init', 'send', 'delegate', 'exec', 'dashboard', 'logs'];
   } else if (previous === 'remote') {
     candidates = ['enable', 'disable', 'status', 'pair'];
   } else if (previous === 'skills' || previous === 'skill') {

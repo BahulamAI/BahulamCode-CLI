@@ -160,6 +160,28 @@ node $entry workbench exec $worker.id 'head -n 1 README.md'
 
 The result includes the pinned Git revision, sandbox ID, stdout, stderr, and exit code. Restart the CLI agent terminals after updating the CLI. The OpenSandbox wrapper runs in a fresh container for each `workbench exec`. For dashboard source changes, rebuild the dashboard service with your existing Compose project. If you use the standalone local dashboard Compose file, run `docker compose -f docker-compose.dashboard.local.yml up -d --build deployment-dashboard` from the dashboard checkout with its local environment configured.
 
+### Workbench observability
+
+In another terminal using the same `BAHULAM_HOME` as the agents, run the CLI entry point from the setup above:
+
+```powershell
+node $entry workbench dashboard
+```
+
+Open [the local Workbench dashboard](http://127.0.0.1:8799/). Restart the CLI agent processes after updating their code so new runs emit activity. The dashboard reads profiles created by `workbench init`, checks each registered Agent Card, and shows recent A2A tasks, handoffs, tool calls, sandbox execution and model usage. Cost is shown in USD when the gateway supplies it. A missing cost is labeled as unreported.
+
+Expand a repository agent to see the profiles created, updated, or preserved by its most recent recorded Workbench configuration. The shared orchestrator and the repository worker are independently served. The repository explorer is a local specialist profile.
+
+Select a run in **Context** to see the agents that handled it, their elapsed execution times, and the exact JSONL files containing their events. **Read live result** asks the selected agent for its A2A Task and displays the result artifact while that task is in the agent's in-memory store. **Usage** can show the selected run or all recent runs.
+
+**Capabilities** lists Workbench subagents, discovered skills and configured MCP servers alongside observed calls in the current scope. A configured MCP server may have zero calls. Restart the Workbench agent processes to record the new capability and cache fields on future runs. A cache hit rate uses only responses with an explicit cache-read count and a known inclusive prompt-token count. Cache writes and missing values are displayed separately.
+
+Use `node $entry workbench logs --task <task-id>` from the same Bahulam home to read the recent event journal in a terminal. The command includes delegated child tasks. Add `--agent <id>` to narrow the view to one agent. Agent startup and stderr are available in the respective agent terminals. Backend and Gateway container logs can be read using `docker logs --tail 100 <container-name>`.
+
+Expand **Files and artifacts** in Context for recorded skill-file activity, `AGENTS.md` documents supplied to the model, and A2A result counts. The audit records file identifiers and artifact IDs. File contents, edits made through shell commands and manually modified files are outside the file audit.
+
+Agent processes append observability metadata to JSONL under `BAHULAM_HOME/factory/observability`. The dashboard reads a recent window of these files. Prompts, tool arguments, output bodies, and credentials stay out of the journal. It covers Workbench agent activity and does not read standalone CLI chat sessions or the Control Plane database.
+
 The [Control Plane integration notes](docs/workbench-control-plane-integration.md) describe the managed lifecycle and the current test adapter. Run `node --test test/test-managed-a2a.mjs` from the CLI checkout to exercise that adapter with a test orchestrator and workers. Managed end-to-end verification requires the canonical service, schemas, and development credentials.
 
 ## Documentation and development

@@ -63,11 +63,11 @@ export const SETTINGS_SCHEMA = {
     featureFlags: {},
 };
 
-export async function loadSettings() {
+export async function loadSettings({ cwd = process.cwd() } = {}) {
     const chain = [
         path.join(os.homedir(), '.claude', 'settings.json'),
-        path.join(process.cwd(), '.claude', 'settings.json'),
-        path.join(process.cwd(), '.claude', 'settings.local.json'),
+        path.join(cwd, '.claude', 'settings.json'),
+        path.join(cwd, '.claude', 'settings.local.json'),
     ];
 
     let merged = deepClone(SETTINGS_SCHEMA);
