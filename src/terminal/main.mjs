@@ -273,13 +273,59 @@ async function main() {
       if (result.startsWith('A2A error:')) process.exitCode = 1;
       return;
     }
+    if (subcommandArgs[0] === 'repo') {
+      const { workbenchRepoVerb } = await import('../orchestration/loop/index.mjs');
+      try {
+        const code = await workbenchRepoVerb(subcommandArgs.slice(1));
+        if (typeof code === 'number') process.exit(code || 0);
+      } catch (err) {
+        process.stderr.write(`\x1b[31m✗ workbench repo failed: ${err.message}\x1b[0m\n`);
+        process.exit(1);
+      }
+      return;
+    }
+    if (subcommandArgs[0] === 'status' || subcommandArgs[0] === 'health') {
+      const { workbenchStatusVerb } = await import('../orchestration/loop/index.mjs');
+      try {
+        const code = await workbenchStatusVerb(subcommandArgs.slice(1));
+        if (typeof code === 'number') process.exit(code || 0);
+      } catch (err) {
+        process.stderr.write(`\x1b[31m✗ workbench status failed: ${err.message}\x1b[0m\n`);
+        process.exit(1);
+      }
+      return;
+    }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
       process.exitCode = 2;
       return;
     }
     const { runWorkbenchInit } = await import('../factory/index.mjs');
     await runWorkbenchInit(subcommandArgs.slice(1));
+    return;
+  }
+
+  if (subcommand === 'run') {
+    try {
+      const { runLoopVerb } = await import('../orchestration/loop/index.mjs');
+      const code = await runLoopVerb(subcommandArgs);
+      process.exit(code || 0);
+    } catch (err) {
+      process.stderr.write(`\x1b[31m✗ run failed: ${err.message}\x1b[0m\n`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (subcommand === 'replay') {
+    try {
+      const { replayVerb } = await import('../orchestration/loop/index.mjs');
+      const code = await replayVerb(subcommandArgs);
+      process.exit(code || 0);
+    } catch (err) {
+      process.stderr.write(`\x1b[31m✗ replay failed: ${err.message}\x1b[0m\n`);
+      process.exit(1);
+    }
     return;
   }
 
@@ -425,6 +471,11 @@ async function main() {
     bahulam workbench dashboard         View local A2A agents, tasks and observed usage
     bahulam workbench logs [--task <id>] [--agent <id>]  Read recent Workbench events in the terminal
     bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
+    bahulam workbench repo add|list|update|remove  Manage Workbench registry rows (root-kind, access)
+    bahulam workbench status       Probe spawned Workbench agents (B.health_last_verified)
+    bahulam run "<task>"           Run the demo-local A2A execution loop (S1-S9)
+    bahulam run --task "<task>"    Same, via flag (TTY: task typed Enter-sends; non-TTY: stdin)
+    bahulam replay <transcript>    Re-render a recorded run (identical event sequence)
     bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (use --local for local Gateway login)
     bahulam mcp add <name> ...     Register an MCP server
     bahulam mcp list               List registered MCP servers
