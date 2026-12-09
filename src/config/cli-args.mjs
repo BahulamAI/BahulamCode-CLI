@@ -33,6 +33,7 @@ export function parseArgs(args) {
         allowedTools: null,
         disallowedTools: null,
         route: null,
+        keyFromEnv: null,
         resume: false,
         resumeSessionId: null,
         headless: false,
@@ -65,6 +66,12 @@ export function parseArgs(args) {
             case '--route':
                 result.route = args[++i];
                 break;
+
+            case '--key-from-env': {
+                const next = args[i + 1];
+                result.keyFromEnv = next && ['nvidia', 'deepseek'].includes(next.toLowerCase()) ? args[++i].toLowerCase() : true;
+                break;
+            }
 
             case '--permission-mode':
                 result.permissionMode = args[++i];
@@ -206,6 +213,7 @@ Usage: occ [options] [prompt]
 Options:
   --model, -m <id|role=id>   Session model override (also named modes: fast|thinking|extra|max)
   --route <platform|byok>    Model route; platform validates against the curated catalog
+  --key-from-env [provider]  Use BAHULAM_NVIDIA_API_KEY or BAHULAM_DEEPSEEK_API_KEY with --route byok
   --permission-mode <mode>   Permission mode (bypassPermissions, acceptEdits, plan, auto, dontAsk)
   --print, -p <prompt>       Non-interactive mode: run prompt and exit
   --output-format <fmt>      Output format: text, json, stream-json
@@ -234,5 +242,6 @@ Examples:
   occ --agent explore -p "Map auth flow"  Run the explore agent headlessly
   occ --workflow deploy -p "Deploy"       Run a workflow headlessly
   occ --debug -p "Fix bug"  Debug mode with prompt
+  BAHULAM_NVIDIA_API_KEY=... occ --route byok --key-from-env nvidia -p "Hello"
 `.trim();
 }

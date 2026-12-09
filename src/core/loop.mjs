@@ -122,7 +122,10 @@ async function _callGateway({ session, messages }) {
     };
 
     const t0 = performance.now();
-    const res = await fetch(url, {
+    const { byokHeaders, assertByokTransport } = await import('./byok-transport.mjs');
+    if (session.routePreference === 'byok') assertByokTransport(url);
+    let res;
+    try { res = await fetch(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -131,14 +134,17 @@ async function _callGateway({ session, messages }) {
             'X-Bahulam-Op-Class': 'coding',
             'X-Bahulam-User-Id': process.env.BAHULAM_USER_ID || 'cli-user',
             'X-Bahulam-Tier': process.env.BAHULAM_TIER || 'free',
+            ...byokHeaders(session.routePreference, { fromEnv: Boolean(session.keyFromEnv), provider: typeof session.keyFromEnv === 'string' ? session.keyFromEnv : null }),
         },
         body: JSON.stringify(body),
-    });
+    }); } catch (error) {
+        if (session.routePreference === 'byok') throw new Error('Gateway request failed.');
+        throw error;
+    }
     const roundTripMs = performance.now() - t0;
 
     if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`chat/completions failed (HTTP ${res.status}): ${text.slice(0, 400)}`);
+        throw new Error(`chat/completions failed (HTTP ${res.status}).`);
     }
     const data = await res.json();
     const choice = (data.choices || [{}])[0];
