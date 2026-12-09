@@ -1,0 +1,94 @@
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * Agent boot/spawn helper (Q9): a MINIMAL spawn helper — no supervision
+ * daemon. Spawns `bahulam serve` processes for the generated agents
+ * (orchestrator 8777 + worker hashport), probes their agent cards, and
+ * reports probe facts for the A-record / `workbench status` surface.
+ */
+
+const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export function serveEntryPath() {
+    return path.join(CLI_ROOT, 'src', 'terminal', 'main.mjs');
+}
+
+export function agentCardUrl({ host = '127.0.0.1', port, }) {
+    return `http://${host}:${port}/.well-known/agent-card.json`;
+}
+
+/**
+ * Spawn one `bahulam serve` process (returns immediately; no supervision).
+ * @returns {{child, pid, agent, port, host, stopped: Promise<{code, signal}>}}
+ */
+export function spawnServeProcess({
+    agent, port, host = '127.0.0.1', cwd = CLI_ROOT,
+    args = [], env = process.env, log = () => {},
+}) {
+    if (!agent) throw new Error('spawnServeProcess requires an agent slug.');
+    const child = spawn(process.execPath, [
+        serveEntryPath(), 'serve', '--agent', String(agent), '--port', String(port), '--host', host,
+        ...args,
+    ], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const stopped = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+    child.stdout.on('data', chunk => log({ stream: 'stdout', text: chunk.toString('utf8') }));
+    child.stderr.on('data', chunk => log({ stream: 'stderr', text: chunk.toString('utf8') }));
+    return { child, stopped, pid: child.pid, agent, port, host };
+}
+
+/**
+ * Probe one agent card endpoint. Results only — never tokens or credentials.
+ * @returns {Promise<{ok, httpStatus, error?, name?, skills?, capabilities?}>}
+ */
+export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        const res = await fetchImpl(url, { signal: controller.signal, redirect: 'error' });
+        const httpStatus = res.status;
+        if (httpStatus === 401) return { ok: false, httpStatus, error: 'unauthenticated (peer token required)' };
+        if (httpStatus < 200 || httpStatus >= 300) return { ok: false, httpStatus, error: `agent card returned HTTP ${httpStatus}` };
+        let card = null;
+        try { card = await res.json(); } catch { return { ok: false, httpStatus, error: 'agent card is not valid JSON' }; }
+        return {
+            ok: true,
+            httpStatus,
+            name: typeof card.name === 'string' ? card.name : null,
+            skills: Array.isArray(card.skills) ? card.skills : [],
+            capabilities: card.capabilities && typeof card.capabilities === 'object' ? card.capabilities : null,
+        };
+    } catch (error) {
+        if (error?.name === 'AbortError') return { ok: false, httpStatus: null, error: `probe timed out after ${timeoutMs}ms` };
+        return { ok: false, httpStatus: null, error: error?.message || String(error) };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Start the generated agents for a workstation root (AC-2 Q9 integration):
+ * one orchestrator on 8777 and one worker on the repo hashport. Probes every
+ * card before reporting success. Caller owns teardown (AC-B3 is the loop's).
+ */
+export async function startGeneratedAgents({
+    orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, host = '127.0.0.1',
+    extraArgs = [], env = process.env, probe = probeAgentCard, log = () => {},
+}) {
+    if (!workerPort) throw new Error('startGeneratedAgents requires workerPort.');
+    const processes = [
+        spawnServeProcess({ agent: 'orchestrator', port: orchestratorPort, host, cwd, args: extraArgs, env, log }),
+        spawnServeProcess({ agent: 'worker', port: workerPort, host, cwd, args: extraArgs, env, log }),
+    ];
+    const probes = [];
+    for (const proc of processes) {
+        const card = await probe(agentCardUrl({ host, port: proc.port }));
+        probes.push({ agent: proc.agent, pid: proc.pid, port: proc.port, httpStatus: card.httpStatus, ok: card.ok, error: card.error ?? null });
+        if (!card.ok) {
+            for (const other of processes) { try { other.child.kill('SIGINT'); } catch { /* already gone */ } }
+            throw new Error(`Agent card probe failed for ${proc.agent} on ${agentCardUrl({ host, port: proc.port })}: ${card.error}`);
+        }
+    }
+    return { processes, probes };
+}

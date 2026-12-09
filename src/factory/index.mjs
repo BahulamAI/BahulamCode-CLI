@@ -1,10 +1,13 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSetup, findDeployDir } from './setup.mjs';
-import { verifyAndMergeCompose, startWorkstation } from './compose.mjs';
-import { verifyWorkstationHealth } from './health.mjs';
+import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV } from './compose.mjs';
+import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs';
 import { buildProjectIndex } from './indexer.mjs';
-import { ensureWorkbenchPeerToken } from './peer-auth.mjs';
+import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
+import { startGeneratedAgents } from '../sandbox/agent-boot.mjs';
+import { updateRegistryRow, defaultRegistryPath } from '../sandbox/registry.mjs';
+import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 
 export const WORKBENCH_STEP_ORDER = [
     'setup-config',
@@ -18,6 +21,16 @@ export const WORKBENCH_STEP_ORDER = [
 /**
  * `workbench init` (PRD-122 rev 4) — deterministic local workstation setup.
  * Never invokes an LLM; never owns Work Graph state. Dry-run is read-only.
+ *
+ * This cycle adds:
+ *  - AC-2/S-2: the compose build context is a PINNED-REF checkout (resolved
+ *    via resolveOpensandboxBuildContext; the unpinned sibling path is never
+ *    used) and the measured ref + source are reported in the summary.
+ *  - GAP-01: an A_init emission carrying probe_url/probe_http_status/
+ *    peer_token_issued/agents_started_count/agents_total_count.
+ *  - GAP-02: B_registry_row emissions happen inside setup (registry writes).
+ *  - `--start-agents`: optional AC-2 agent boot via the Q9 helper (spawn +
+ *    agent-card probe; registry host_pid/started_at updated).
  */
 export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
@@ -25,13 +38,26 @@ export async function runWorkbenchInit(args = []) {
     const composeDir = opts.a2aOnly ? null : (opts.composeDir ? path.resolve(opts.composeDir) : (findDeployDir(cwd) || cwd));
     const summary = { steps: {}, composeDir, projectDir: cwd };
 
+    let buildContextPin = null;
+    try {
+        buildContextPin = composeDir ? resolveOpensandboxBuildContext() : null;
+    } catch (error) {
+        if (composeDir) throw error;
+    }
+
     // Validate the authoritative deployment before creating any project or
     // home-directory config. The second call performs the surgical merge.
-    const composePreflight = composeDir && verifyAndMergeCompose({ composeDir, dryRun: true });
+    const composePreflight = composeDir && verifyAndMergeCompose({ composeDir, dryRun: true, buildContext: buildContextPin });
 
+    let peerIssued = null;
+    let setupResult = null;
     if (!opts.skipSetup) {
         const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun });
-        if (!opts.dryRun) ensureWorkbenchPeerToken();
+        setupResult = r;
+        if (!opts.dryRun) {
+            const outcome = ensureWorkbenchPeerToken();
+            peerIssued = outcome.issued;
+        }
         summary.steps['setup-config'] = {
             ok: true,
             dryRun: opts.dryRun,
@@ -58,12 +84,13 @@ export async function runWorkbenchInit(args = []) {
         reason: 'Agent servers are separate npm processes; see the generated .bahulam/factory/README.md.',
     };
 
-    const composeResult = opts.dryRun || !composeDir ? composePreflight : verifyAndMergeCompose({ composeDir, dryRun: false });
+    const composeResult = opts.dryRun || !composeDir ? composePreflight : verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: buildContextPin });
     summary.steps['verify-compose'] = composeResult ? {
         ok: true,
         changed: !opts.dryRun && composeResult.changed,
         wouldChange: composeResult.changed,
         workstationServices: composeResult.workstationServices,
+        buildContext: composeResult.buildContext ?? null,
     } : { ok: true, skipped: true };
 
     if (composeDir && !opts.skipStart && !opts.dryRun) {
@@ -71,9 +98,13 @@ export async function runWorkbenchInit(args = []) {
     }
     summary.steps['start-workstation'] = { ok: true, skipped: !composeDir || opts.skipStart || opts.dryRun };
 
+    let healthProbes = null;
     if (composeDir && !opts.skipHealth && !opts.dryRun) {
         const health = await verifyWorkstationHealth();
+        healthProbes = await probeWorkstationServices();
         summary.steps['health-check'] = { ok: true, services: health };
+    } else if (composeDir && !opts.skipHealth && opts.dryRun) {
+        summary.steps['health-check'] = { ok: true, skipped: true, reason: 'dry-run is read-only' };
     } else {
         summary.steps['health-check'] = { ok: true, skipped: true };
     }
@@ -87,8 +118,46 @@ export async function runWorkbenchInit(args = []) {
         summary.steps['build-index'] = { ok: true, skipped: true };
     }
 
+    // Optional AC-2 agent boot through the Q9 spawn helper. Init remains
+    // non-starting by default; with --start-agents the two generated A2A
+    // servers are spawned and their agent cards probed before success.
+    let agentsStarted = 0;
+    const agentsTotal = 2; // orchestrator + repo worker (repo-explorer is not an A2A server)
+    const spawnedProcesses = [];
+    if (opts.startAgents && !opts.dryRun) {
+        const workerPort = setupResult?.agentPort ?? null;
+        if (workerPort == null) throw new Error('--start-agents requires the completed setup step.');
+        const boot = await startGeneratedAgents({ workerPort, orchestratorPort: 8777 });
+        agentsStarted = boot.probes.filter(p => p.ok).length;
+        spawnedProcesses.push(...boot.processes.map(p => ({ agent: p.agent, pid: p.pid, port: p.port })));
+        const startedAt = new Date().toISOString();
+        for (const p of spawnedProcesses) {
+            const rowId = p.agent === 'worker' ? `repo-${setupResult.projectHash}` : 'orchestrator';
+            try {
+                updateRegistryRow(defaultRegistryPath(), row => row.id === rowId, () => ({ host_pid: p.pid, started_at: startedAt }));
+            } catch { /* registry status write is best-effort; never fails init */ }
+        }
+        summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses };
+    }
+    summary.a2aAgentsStarted = agentsStarted > 0;
+
+    // GAP-01 A_init emission — probe facts + token/agent status (never values).
+    const primaryProbe = (healthProbes && healthProbes[0]) ?? null;
+    await publishRecord(RECORDS.A_INIT, {
+        probe_url: primaryProbe ? primaryProbe.url : null,
+        probe_http_status: primaryProbe ? primaryProbe.probeHttpStatus : null,
+        peer_token_issued: peerIssued,
+        agent_status: opts.dryRun ? 'not-run' : (peerIssued === null ? null : (peerTokenState() === 'valid' ? 'valid' : 'missing')),
+        agents_started_count: agentsStarted,
+        agents_total_count: agentsTotal,
+        build_context_ref: buildContextPin ? buildContextPin.ref : null,
+        build_context_source: buildContextPin ? buildContextPin.source : null,
+    });
+
     summary.ready = !opts.dryRun && !opts.skipSetup && !opts.skipIndex && (opts.a2aOnly || (!opts.skipStart && !opts.skipHealth));
-    summary.a2aAgentsStarted = false;
+    summary.peerTokenIssued = peerIssued;
+    summary.buildContextEnv = OPENSANDBOX_BUILD_CONTEXT_ENV;
+    summary.a2aAgentsTotal = agentsTotal;
     if (opts.json) {
         process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     } else {
@@ -100,7 +169,7 @@ export async function runWorkbenchInit(args = []) {
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false };
+    const opts = { dir: null, composeDir: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, startAgents: false, a2aOnly: false };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
@@ -111,6 +180,7 @@ function parseArgs(args) {
         else if (a === '--skip-setup') opts.skipSetup = true;
         else if (a === '--skip-health') opts.skipHealth = true;
         else if (a === '--skip-index') opts.skipIndex = true;
+        else if (a === '--start-agents') opts.startAgents = true;
         else if (a === '--force') opts.force = true;
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;

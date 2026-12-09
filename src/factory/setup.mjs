@@ -3,6 +3,10 @@ import path from 'node:path';
 import { findPlatformVars, parseEnvFile } from './env.mjs';
 import { bahulamHome, projectHash } from '../core/paths.mjs';
 import { createRunJournal } from './run-journal.mjs';
+import {
+    loadAgentRegistry, writeAgentRegistry, upsertRegistryRow, emitRegistryRows,
+    buildOrchestratorRow, buildRepositoryRow, REGISTRY_SCHEMA,
+} from '../sandbox/registry.mjs';
 
 const GENERATED_AGENT_FILES = {
     'worker.json': {
@@ -217,8 +221,7 @@ function candidateEnvFiles(projectRoot) {
 }
 
 function buildAgentRegistry({ projectRoot, hash, agentPort, existingPath }) {
-    const existing = fs.existsSync(existingPath) ? readJson(existingPath, 'A2A registry') : { schema: 'bahulam.a2a.registry/v1', agents: [] };
-    if (!Array.isArray(existing.agents)) throw new Error(`Invalid A2A registry: agents must be an array (${existingPath})`);
+    const existing = fs.existsSync(existingPath) ? loadAgentRegistry(existingPath) : { schema: REGISTRY_SCHEMA, agents: [] };
 
     const repoId = hash;
     const others = existing.agents.filter(agent => !(
@@ -230,27 +233,20 @@ function buildAgentRegistry({ projectRoot, hash, agentPort, existingPath }) {
     const endpoint = `http://127.0.0.1:${agentPort}/.well-known/agent-card.json`;
     const collision = others.find(agent => agent.agent_card_url === endpoint);
     if (collision) throw new Error(`Repository A2A port collision: ${endpoint} is already assigned to ${collision.id}. Choose a different port or update that registry entry.`);
-    const agents = others;
-    agents.push({
-        id: 'orchestrator',
-        kind: 'orchestrator',
-        agent_slug: 'orchestrator',
-        agent_card_url: 'http://127.0.0.1:8777/.well-known/agent-card.json',
-        runtime: 'host-process',
-        transport: 'A2A JSON-RPC',
-    });
-    agents.push({
+    const registry = { ...existing, schema: REGISTRY_SCHEMA, agents: others.sort((a, b) => String(a.id).localeCompare(String(b.id))) };
+    upsertRegistryRow(registry, buildOrchestratorRow({ port: 8777 }));
+    upsertRegistryRow(registry, buildRepositoryRow({
         id: `repo-${repoId}`,
-        kind: 'repository',
-        project_root: projectRoot,
-        project_hash: repoId,
-        agent_slug: 'worker',
-        agent_card_url: endpoint,
-        runtime: 'host-process',
-        transport: 'A2A JSON-RPC',
-    });
-    agents.sort((a, b) => String(a.id).localeCompare(String(b.id)));
-    return { ...existing, schema: 'bahulam.a2a.registry/v1', agents };
+        projectRoot,
+        projectHash: repoId,
+        agentSlug: 'worker',
+        endpoint,
+        rootKind: 'repository',
+        access: null,
+        sandboxId: null,
+    }));
+    emitRegistryRows(registry);
+    return registry;
 }
 
 function planOrchestratorDefinition({ globalAgentDir, orchestratorPath }) {

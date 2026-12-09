@@ -17,14 +17,18 @@ import {
 } from '@a2a-js/sdk/server/express';
 import { dispatch } from '../orchestration/dispatch.mjs';
 import { realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { resolveGatewayUrl } from '../core/backend-url.mjs';
 import { readWorkbenchRegistry, RemoteTriggerTool } from '../tools/remote-trigger.mjs';
 import { matchesWorkbenchPeerToken, readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
-import { runSandboxCommand } from '../factory/sandbox-execution.mjs';
+import { runSandboxCommand, SessionSandboxManager } from '../factory/sandbox-execution.mjs';
 import { createManagedRuntime } from './managed-runtime.mjs';
 import { createRunJournal } from '../factory/run-journal.mjs';
 import { traceDocumentTools } from '../factory/document-audit.mjs';
+import { runGatewayTokenPreflight } from '../sandbox/gateway-preflight.mjs';
+import { updateRegistryRow, writeAgentRegistry, defaultRegistryPath } from '../sandbox/registry.mjs';
+import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 
 /**
  * `bahulam serve --agent <slug> | --workflow <name> [--port N]`
@@ -42,7 +46,7 @@ import { traceDocumentTools } from '../factory/document-audit.mjs';
  */
 
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, emit = console.log }) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log }) {
     if (!agent && !workflow) {
         throw new Error('bahulam serve requires --agent <slug> or --workflow <name>');
     }
@@ -56,7 +60,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     }
     const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host) : null;
     const managed = controlPlane ? createManagedRuntime(controlPlane, registeredAgent) : null;
-    let observe = () => {};
+let observe = () => {};
     if (local && !workflow && ['orchestrator', 'worker'].includes(agent)) {
         try {
             const discovered = registeredAgent ?? findLocalAgent(agent, port, host);
@@ -65,6 +69,12 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
             // Unregistered local servers can continue without a Workbench journal.
         }
     }
+    if (preflightGateway) {
+        if (!local) throw new Error('--preflight-gateway requires --local.');
+        const preflight = await runGatewayTokenPreflight({ gatewayUrl: resolveGatewayUrl() });
+        emit(`[bahulam:a2a] AC-B1 pre-flight: gateway=${preflight.gatewayReachable} token_valid=${preflight.tokenValid} (results only)`);
+    }
+    const sandboxManager = sandboxCompose && agent === 'worker' ? new SessionSandboxManager() : null;
     const modelOptions = serveModelOptions(local, host);
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
@@ -140,12 +150,42 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 }
                 if (sandboxCompose || operation === 'sandbox-exec') {
                     if (!sandboxCompose || operation !== 'sandbox-exec') throw new Error('Use workbench exec with a sandbox-enabled worker.');
-                    failureKind = 'sandbox_execution_failed';
-                    trace('sandbox.started');
-                    const result = await runSandboxCommand({ cwd, composeFile: sandboxCompose, command: instruction, signal: signal.signal });
-                    trace('sandbox.finished', { sandboxId: result.sandbox_id, revision: result.revision, exitCode: result.exit_code, durationMs: result.duration_ms });
+// Typed route (wrapper-exec-response/v1): the session sandbox
+                    // manager returns the typed evidence record the loop reasons
+                    // over — F.status is typed {pass,fail,not-run,unsupported}.
+                    const agentRow = registeredAgent ?? { id: `repo-${realpathSync(cwd).split('/').join('-')}`, agent_slug: 'worker' };
+                    publishRecord(RECORDS.D_A2A_MESSAGE, a2aMessageRecord({
+                        fromAgent: 'orchestrator', toAgent: agentRow.agent_slug,
+                        messagePayload: { task: instruction, operation },
+                    }));
+                    const evidence = await runSandboxCommand({
+                        cwd,
+                        composeFile: sandboxCompose,
+                        command: instruction,
+                        signal: signal.signal,
+                        manager: sandboxManager,
+                        agentId: agentRow.id,
+                        agentSlug: agentRow.agent_slug,
+                        parentMessageId: contextId ?? null,
+                    });
                     check();
-                    await finish(result.exit_code === 0 && result.status === 'passed', JSON.stringify(result));
+                    const typedOk = evidence.status === 'pass';
+                    // AC-3: the registry row carries the session sandbox_id for
+                    // this agent (exactly one session sandbox per agent, Q4=B).
+                    if (evidence.sandbox_id) {
+                        try {
+                            const { registry, touched } = updateRegistryRow(defaultRegistryPath(), row => row.id === agentRow.id, row => ({
+                                sandbox_id: evidence.sandbox_id,
+                                health_last_verified: new Date().toISOString(),
+                            }));
+                            if (touched) writeAgentRegistry(registry);
+                        } catch { /* registry write is best-effort; never fails the exec result */ }
+                    }
+                    publishRecord(RECORDS.D_A2A_MESSAGE, a2aMessageRecord({
+                        fromAgent: agentRow.agent_slug, toAgent: 'orchestrator',
+                        messagePayload: { status: evidence.status, exit_code: evidence.exit_code },
+                    }));
+                    await finish(typedOk, JSON.stringify(evidence));
                     return;
                 }
                 const outcome = await dispatch({
@@ -255,6 +295,10 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
             resolve(server);
         });
         server.once('error', reject);
+        server.once('close', () => {
+            // Q4=B: session sandboxes are destroyed at agent stop (AC-18).
+            if (sandboxManager) sandboxManager.stopAll();
+        });
     });
 }
 
@@ -282,7 +326,8 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
     const desc = agent
         ? `Bahulam agent '${agent}' (npm-installed, A2A peer). Handles tasks autonomously via its sub-agent setup.`
         : `Bahulam workflow '${workflow}' (npm-installed, A2A peer).`;
-    return {
+    const entry = agentSkills(agent, workflow);
+    const card = {
         name,
         description: desc,
         supportedInterfaces: [{
@@ -293,14 +338,77 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
         }],
         provider: { organization: 'Bahulam', url: 'https://bahulam.ai' },
         version: '1.0.0',
-        capabilities: { streaming: true, pushNotifications: false, extensions: [], extendedAgentCard: false },
+        capabilities: entry.capabilities,
         securitySchemes: {},
         securityRequirements: [],
         defaultInputModes: ['text'],
         defaultOutputModes: ['text'],
-        skills: [],
+        skills: entry.skills,
         documentationUrl: '',
         signatures: [],
+    };
+    // GAP-13: C_agent_card emission — skills[] + capabilities as the card ships.
+    publishRecord(RECORDS.C_AGENT_CARD, {
+        agent_slug: agent ?? workflow ?? 'serve',
+        skills: card.skills,
+        capabilities: card.capabilities,
+    });
+    return card;
+}
+
+/** AC-9: non-empty skills[] ({id, name, tags?}) + real capabilities per agent. */
+function agentSkills(agent, workflow) {
+    if (agent === 'worker') {
+        return {
+            capabilities: {
+                streaming: true, pushNotifications: false,
+                extensions: ['workbench:repository-agent', 'workbench:sandbox-exec'], extendedAgentCard: false,
+            },
+            skills: [
+                { id: 'repository.inspect', name: 'Repository inspection', tags: ['read', 'search', 'code-graph'] },
+                { id: 'repository.change', name: 'Repository change', tags: ['write', 'edit'] },
+                { id: 'sandbox.exec', name: 'Sandbox execution', tags: ['opensandbox', 'isolation', 'worker'] },
+                { id: 'a2a.send-message', name: 'A2A messaging', tags: ['delegate', 'peer'] },
+            ],
+        };
+    }
+    if (agent === 'orchestrator') {
+        return {
+            capabilities: {
+                streaming: true, pushNotifications: false,
+                extensions: ['workbench:coordinate', 'workbench:delegate'], extendedAgentCard: false,
+            },
+            skills: [
+                { id: 'workbench.coordinate', name: 'Workbench coordination', tags: ['route', 'plan'] },
+                { id: 'a2a.route', name: 'A2A routing', tags: ['remote-trigger', 'worker'] },
+                { id: 'workbench.status', name: 'Workstation status', tags: ['probe', 'health'] },
+            ],
+        };
+    }
+    return {
+        capabilities: { streaming: true, pushNotifications: false, extensions: ['bahulam:workflow'], extendedAgentCard: false },
+        skills: [
+            { id: `workflow.${workflow ?? 'serve'}`, name: `Bahulam workflow '${workflow ?? 'serve'}'`, tags: ['workflow'] },
+        ],
+    };
+}
+
+const MAX_D_PAYLOAD_JSON_BYTES = 4096;
+
+function a2aMessageRecord({ messageId = null, responseToMessageId = null, fromAgent = null, toAgent = null, messagePayload = null }) {
+    let payloadJson = null;
+    if (messagePayload !== null && messagePayload !== undefined) {
+        payloadJson = JSON.stringify(messagePayload);
+        if (Buffer.byteLength(payloadJson, 'utf8') > MAX_D_PAYLOAD_JSON_BYTES) {
+            payloadJson = JSON.stringify({ truncated: true, note: 'D_a2a_message payload_json capped at 4KiB (GAP-09)' });
+        }
+    }
+    return {
+        message_id: messageId ?? randomUUID(),
+        response_to_message_id: responseToMessageId,
+        from_agent: fromAgent,
+        to_agent: toAgent,
+        payload_json: payloadJson,
     };
 }
 
@@ -472,6 +580,7 @@ export async function main(argv = process.argv.slice(2)) {
         else if (a === '--port' || a === '-p') opts.port = Number(argv[++i]);
         else if (a === '--host') opts.host = argv[++i];
         else if (a === '--local') opts.local = true;
+        else if (a === '--preflight-gateway') opts.preflightGateway = true;
         else if (a === '--sandbox-compose') opts.sandboxCompose = argv[++i];
         else if (a === '--control-plane') useControlPlane = true;
         else if (a === 'serve') { /* subcommand token */ }

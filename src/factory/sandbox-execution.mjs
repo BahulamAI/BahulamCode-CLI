@@ -1,14 +1,47 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { SessionSandboxManager } from '../sandbox/sandbox-manager.mjs';
 
 const run = promisify(execFile);
 const maxArchiveBytes = 32 * 1024 * 1024;
-const maxResultBytes = 256 * 1024;
 
-/** Stage the assigned root's pinned revision and execute only in OpenSandbox. */
-export async function runSandboxCommand({ cwd, composeFile, command, signal }) {
+/**
+ * Sandbox execution pipeline (GAP-03/04/05/06 + wrapper-exec-response/v1):
+ * stage the assigned root's pinned revision as a git archive, then execute it
+ * inside the agent's ONE session sandbox (Q4=B) via the wrapper. The typed
+ * exec evidence record it returns is THE record the loop reasons over:
+ *   { attempt, bump_to_memory_mib, duration_ms, exit_code, sandbox_id,
+ *     status ∈ {pass,fail,not-run,unsupported}, stdout_tail_16k,
+ *     stderr_tail_16k }
+ */
+
+/**
+ * @param {object} opts
+ * @param {string} opts.cwd             registered repository root
+ * @param {string} opts.composeFile     wrapper compose file
+ * @param {string} opts.command         sandbox command (1-4096 chars)
+ * @param {AbortSignal} [opts.signal]
+ * @param {SessionSandboxManager} [opts.manager]  session sandbox manager (created when omitted)
+ * @param {string} [opts.agentId]       registry row id of the executing agent
+ * @param {string} [opts.agentSlug]     registry slug (e.g. "worker")
+ * @param {number} [opts.attempt]       1-based attempt counter (GAP-07 attempt N/M)
+ * @param {number|null} [opts.bumpToMemoryMib]  one-shot OOM bump outlet (1024 or null)
+ * @param {string|null} [opts.parentMessageId]
+ * @param {string} [opts.runId]
+ * @param {function} [opts.onChunk]     chunk-channel consumer (display/transcript only)
+ * @param {function} [opts.spawnFactory]
+ */
+export async function runSandboxCommand({
+    cwd, composeFile, command, signal,
+    manager = null, agentId = null, agentSlug = 'worker',
+    attempt = 1, bumpToMemoryMib = null, parentMessageId = null,
+    runId = '', onChunk = null, spawnFactory,
+    callId = null, timeoutMs = null, sandboxId = null,
+}) {
+    void timeoutMs; void sandboxId;
     if (!command.trim() || command.length > 4096) throw new Error('Provide a sandbox command of 1–4096 characters.');
     const root = await realpath(cwd);
     const { stdout: gitRoot } = await run('git', ['rev-parse', '--show-toplevel'], { cwd: root, signal });
@@ -19,40 +52,23 @@ export async function runSandboxCommand({ cwd, composeFile, command, signal }) {
         cwd: root, encoding: 'buffer', maxBuffer: maxArchiveBytes, signal,
     });
 
-    const output = await runWrapper(path.resolve(composeFile), archive, command, signal);
-    let result;
-    try { result = JSON.parse(output); }
-    catch { throw new Error('OpenSandbox returned an invalid execution result.'); }
-    if (!result.sandbox_id || !Number.isInteger(result.exit_code)) {
-        throw new Error('OpenSandbox returned no sandbox execution evidence.');
-    }
-    return { revision, ...result };
+    const sandboxManager = manager ?? new SessionSandboxManager();
+    const evidence = await sandboxManager.exec({
+        agentId: agentId ?? `unregistered-${randomUUID()}`,
+        agentSlug,
+        composeFile: path.resolve(composeFile),
+        archive,
+        command,
+        signal,
+        attempt,
+        bumpToMemoryMib,
+        parentMessageId,
+        callId,
+        runId,
+        onChunk,
+        spawnFactory,
+    });
+    return { revision, ...evidence };
 }
 
-function runWrapper(composeFile, archive, command, signal) {
-    const deadline = AbortSignal.timeout(180_000);
-    const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    return new Promise((resolve, reject) => {
-        const child = spawn('docker', ['compose', '-f', composeFile, 'run', '--rm', '-T', '--no-deps',
-            'wrapper', 'python', '-m', 'opensandbox_wrapper.workbench', '--', command],
-        { signal: abort, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
-        const chunks = [];
-        let bytes = 0;
-        child.stdin.on('error', () => {});
-        child.stdout.on('data', chunk => {
-            bytes += chunk.length;
-            if (bytes > maxResultBytes) {
-                child.kill();
-                reject(new Error('OpenSandbox execution output exceeded the limit.'));
-                return;
-            }
-            chunks.push(chunk);
-        });
-        child.once('error', () => reject(new Error('OpenSandbox runner could not start or was interrupted.')));
-        child.once('close', code => {
-            if (code !== 0) reject(new Error('OpenSandbox execution unavailable or setup failed. Check the sandbox server and wrapper logs.'));
-            else resolve(Buffer.concat(chunks).toString('utf8'));
-        });
-        child.stdin.end(archive);
-    });
-}
+export { SessionSandboxManager, classifyExecFailure, isOomSignature, isDependencySignature, cliSideEvidence, OOM_BUMP_MEMORY_MIB } from '../sandbox/sandbox-manager.mjs';

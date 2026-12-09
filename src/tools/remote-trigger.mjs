@@ -5,11 +5,12 @@
  * HTTP remains available for legacy integrations; Bahulam agent peers use A2A.
  */
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { bahulamHome } from '../core/paths.mjs';
 import { readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
+import { loadAgentRegistry } from '../sandbox/registry.mjs';
+import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 
 export const RemoteTriggerTool = {
     name: 'RemoteTrigger',
@@ -112,6 +113,16 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const messageId = randomUUID();
+    const toAgent = registeredSlugFor(target, 'worker');
+    const fromAgent = 'orchestrator';
+    // GAP-09: D_a2a_message for the outgoing delegation (display/transcript only).
+    publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
+        message_id: messageId,
+        from_agent: fromAgent,
+        to_agent: toAgent,
+        payload_json: JSON.stringify({ task: String(task || '') }),
+    }));
     try {
         const [{ ClientFactory, ClientFactoryOptions, JsonRpcTransportFactory }, { Message, Role, TaskState }] = await Promise.all([
             import('@a2a-js/sdk/client'),
@@ -154,7 +165,16 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
             const taskId = result?.task?.id || result?.id || 'accepted';
             return `A2A task submitted to ${target.origin} (task id: ${taskId}).`;
         }
-        return summarizeA2AResult(result, TaskState);
+        const summary = summarizeA2AResult(result, TaskState);
+        // GAP-09: D_a2a_message for the worker's response.
+        publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
+            message_id: randomUUID(),
+            response_to_message_id: messageId,
+            from_agent: toAgent,
+            to_agent: fromAgent,
+            payload_json: JSON.stringify({ reply: summary }),
+        }));
+        return summary;
     } catch (err) {
         return `A2A error: ${err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
     } finally {
@@ -162,10 +182,38 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
     }
 }
 
+const MAX_D_PAYLOAD_JSON_BYTES = 4096;
+
+function capDRecord(record) {
+    let payloadJson = record.payload_json;
+    if (typeof payloadJson === 'string' && Buffer.byteLength(payloadJson, 'utf8') > MAX_D_PAYLOAD_JSON_BYTES) {
+        payloadJson = JSON.stringify({ truncated: true, note: 'D_a2a_message payload_json capped at 4KiB (GAP-09)' });
+    }
+    return { ...record, payload_json: payloadJson };
+}
+
+function registeredSlugFor(target, fallback) {
+    try {
+        const row = loadAgentRegistry().agents.find(entry => {
+            try {
+                const a = new URL(entry.agent_card_url);
+                const b = new URL(target.href);
+                a.hash = ''; b.hash = '';
+                return a.href.replace(/\/$/, '') === b.href.replace(/\/$/, '');
+            } catch { return false; }
+        });
+        return row?.agent_slug ?? fallback;
+    } catch { return fallback; }
+}
+
 export function readWorkbenchRegistry() {
     const file = path.join(bahulamHome(), 'factory', 'agent-registry.json');
-    const { agents } = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Array.isArray(agents) ? agents : [];
+    try {
+        return loadAgentRegistry(file).agents;
+    } catch (error) {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+    }
 }
 
 function isRegisteredA2AEndpoint(endpoint) {
