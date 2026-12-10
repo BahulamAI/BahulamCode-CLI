@@ -15,7 +15,8 @@ import {
   PAUSED,
   FOLLOW,
   createInteractiveApp,
-  detectInk,
+  makeDetectInk,
+  degradeNote,
   isTerminalRun,
   retentionUntilQ,
 } from "../index.mjs";
@@ -78,6 +79,7 @@ test("jsonl replay produces the identical byte stream", () => {
 test("createInteractiveApp degrades to plain mode when ink is unavailable, with recorded note", async () => {
   const rows = { data: [] };
   const app = await createInteractiveApp({
+    detect: async () => ({ ok: false, errorName: "ERR_MODULE_NOT_FOUND", note: degradeNote("ink-unavailable") }),
     stdout: (l) => rows.data.push(`out:${l}`),
     stderr: (l) => rows.data.push(`err:${l}`),
     stateSink: (l) => rows.data.push(`state:${l}`),
@@ -94,9 +96,21 @@ test("createInteractiveApp degrades to plain mode when ink is unavailable, with 
   assert.ok(rows.data.every((l) => !l.includes("\u001b")));
 });
 
-test("detectInk reports unavailable in this worktree", async () => {
-  const detection = await detectInk();
-  assert.equal(detection.ok, false);
+test("detectInk (injected loader): reports available when loader resolves", async () => {
+  const d = await makeDetectInk(async () => ({ render: () => "stub" }))();
+  assert.equal(d.ok, true);
+  assert.equal(typeof d.ink.render, "function");
+});
+
+test("detectInk (injected loader): reports unavailable with degrade note when loader rejects", async () => {
+  const d = await makeDetectInk(async () => {
+    const e = new Error("ERR_MODULE_NOT_FOUND");
+    e.code = e.name = "ERR_MODULE_NOT_FOUND";
+    throw e;
+  })();
+  assert.equal(d.ok, false);
+  assert.equal(d.errorName, "ERR_MODULE_NOT_FOUND");
+  assert.ok(d.note?.recorded);
 });
 
 test("V7 retention until q only after terminal run (TUI-Q1=B)", () => {

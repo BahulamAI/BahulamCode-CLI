@@ -26,7 +26,7 @@ export { renderV6, v6CollapseRule } from "./render/views/v6-log.mjs";
 export { renderV7, isTerminalRun, retentionUntilQ, v7CollapseRule } from "./render/views/v7-result.mjs";
 export { constrain, colClip, chromeLine, envAnsi } from "./render/views/layout.mjs";
 export { pickMode, viewForStage, colorsFor, localBadgeChrome } from "./render/view-router.mjs";
-export { createInteractiveApp, detectInk, degradeNote } from "./ink/app.mjs";
+export { createInteractiveApp, detectInk, makeDetectInk, degradeNote } from "./ink/app.mjs";
 export { attemptInteractive } from "./ink/degrade.mjs";
 
 export const TUI_VERSION = "1.0.0";

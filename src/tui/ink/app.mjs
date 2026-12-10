@@ -12,17 +12,25 @@ export function degradeNote(reason = "ink-unavailable") {
   };
 }
 
-export async function detectInk() {
-  try {
-    const mod = await import("ink");
-    return { ok: true, ink: mod };
-  } catch (err) {
-    return { ok: false, errorName: err?.code ?? err?.name ?? "missing", note: degradeNote("ink-unavailable") };
-  }
+export function makeDetectInk(loadInk) {
+  return async function detectInk() {
+    try {
+      const mod = await loadInk();
+      return { ok: true, ink: mod };
+    } catch (err) {
+      return { ok: false, errorName: err?.code ?? err?.name ?? "missing", note: degradeNote("ink-unavailable") };
+    }
+  };
 }
 
+export const detectInk = makeDetectInk(() => import("ink"));
+
 export async function createInteractiveApp(opts = {}) {
-  const detection = opts.inkModule ? { ok: true, ink: opts.inkModule } : await detectInk();
+  const detection = opts.detect
+    ? await opts.detect()
+    : opts.inkModule
+      ? { ok: true, ink: opts.inkModule }
+      : await detectInk();
   if (!detection.ok) {
     const router = createStreamRouter({
       stdout: opts.stdout,
