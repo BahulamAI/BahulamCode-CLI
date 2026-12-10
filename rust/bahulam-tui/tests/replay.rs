@@ -2248,6 +2248,23 @@ fn session_state_retains_model_mode_and_route_for_display() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(text.contains("thinking · BYOK"));
+    model
+        .apply(&event(
+            2,
+            "session_state",
+            "main",
+            json!({"model":"provider/model","model_mode":"thinking","model_route":"platform"}),
+        ))
+        .unwrap();
+    terminal.draw(|frame| draw(frame, &model, 0)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(text.contains("thinking · Platform"));
 }
 
 #[test]

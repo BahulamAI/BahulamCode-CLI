@@ -68,7 +68,7 @@ function capabilityPills(meta) {
  * @param {string} [opts.unavailableNote] why the catalog is missing (shown in header)
  * @returns {Promise<{overrides: Record<string,string>}|null>} null = cancelled
  */
-export async function pickModelOverridesForm({ rl, roles, catalog, fallbackIds, unavailableNote, byok = false, input = process.stdin }) {
+export async function pickModelOverridesForm({ rl, roles, catalog, fallbackIds, unavailableNote, byok = false, routeLabel = null, input = process.stdin }) {
   if (!input.isTTY) return null;
   if (rl) rl.pause();
 
@@ -154,7 +154,8 @@ export async function pickModelOverridesForm({ rl, roles, catalog, fallbackIds, 
       const filterSuffix = filter
         ? `  ${c.dim(`[${filter}_`)}${c.dim(']')}`
         : '  ' + c.dim('type to filter · free/curated/reasoning/tools/provider');
-      lines.push(`  ${c.bold('Models')} ${c.dim('· session overrides · curated platform catalog')}${filterSuffix}`);
+      const route = routeLabel || (byok ? 'BYOK · provider billed' : 'Platform · Bahulam credits');
+      lines.push(`  ${c.bold('Models')} ${c.dim(`· ${route} · session overrides`)}${filterSuffix}`);
       if (usingFallback) {
         const why = unavailableNote ? ` — ${unavailableNote}` : '';
         lines.push(`  ${c.yellow('!')} ${c.dim(`catalog unavailable${why}; showing this session's backend models`)}`);

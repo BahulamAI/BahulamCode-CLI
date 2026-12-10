@@ -81,6 +81,8 @@ fn model_label_text(model: &Model) -> String {
     }
     if model.model_route.eq_ignore_ascii_case("byok") {
         label.push_str(" · BYOK");
+    } else {
+        label.push_str(" · Platform");
     }
     label
 }

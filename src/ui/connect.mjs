@@ -25,6 +25,88 @@ export function renderProviderPicker({ selected = 0, columns = 80, status = '' }
   return rows.join('\n');
 }
 
+const MODEL_ROUTE_OPTIONS = ['platform', 'byok'];
+
+export function renderModelRoutePicker({ selected = 0, currentRoute = 'platform', home } = {}) {
+  const width = 66;
+  const line = value => `│ ${value.padEnd(width - 4)} │`;
+  const rows = [
+    `╭${'─'.repeat(width - 2)}╮`,
+    line('Choose where model requests are billed'),
+    line('Platform uses Bahulam credits · BYOK is billed by your provider'),
+    line(''),
+    ...MODEL_ROUTE_OPTIONS.map((route, index) => {
+      const active = currentRoute === route;
+      const label = route === 'platform' ? 'Platform · Bahulam credits' : 'BYOK · use your provider key';
+      return line(`${index === selected ? '❯' : ' '} ${label}${active ? '  ✓ active' : ''}`);
+    }),
+    line(''),
+    line('Enter select · Esc cancel'),
+    `╰${'─'.repeat(width - 2)}╯`,
+  ];
+  return rows.join('\n');
+}
+
+export async function pickModelRoute({ input = process.stdin, output = process.stderr, rl = null, home, currentRoute = 'platform' } = {}) {
+  let selected = MODEL_ROUTE_OPTIONS.indexOf(currentRoute) === 1 ? 1 : 0;
+  const render = () => output.write(`\r\x1b[2J\x1b[H${renderModelRoutePicker({ selected, currentRoute, home })}\n`);
+  return collectKeys({ input, output, rl, render, onKey(char, key) {
+    if (key.name === 'escape' || (key.ctrl && key.name === 'c')) return null;
+    if (key.name === 'up' || key.name === 'down' || key.name === 'tab') {
+      selected = (selected + 1) % MODEL_ROUTE_OPTIONS.length;
+      render();
+    }
+    if (key.name === 'return' || key.name === 'enter') return MODEL_ROUTE_OPTIONS[selected];
+    return undefined;
+  } });
+}
+
+export async function pickByokProvider({ input = process.stdin, output = process.stderr, rl = null, home } = {}) {
+  const options = PROVIDERS;
+  let selected = Math.max(0, options.indexOf(readProviderKeys(home).activeProvider));
+  const render = () => {
+    const keys = readProviderKeys(home);
+    output.write(`\r\x1b[2J\x1b[H╭${'─'.repeat(62)}╮\n`);
+    output.write(`│ Choose your BYOK provider${' '.repeat(37)}│\n`);
+    for (const [index, provider] of options.entries()) {
+      const saved = keys[provider] ? ' · key saved' : ' · key needed';
+      output.write(`│ ${index === selected ? '❯' : ' '} ${labels[provider]}${saved}${' '.repeat(Math.max(0, 50 - labels[provider].length - saved.length))}│\n`);
+    }
+    output.write(`│ Enter select · Esc cancel${' '.repeat(36)}│\n╰${'─'.repeat(62)}╯\n`);
+  };
+  return collectKeys({ input, output, rl, render, onKey(_char, key) {
+    if (key.name === 'escape' || (key.ctrl && key.name === 'c')) return null;
+    if (['up', 'down', 'tab'].includes(key.name)) { selected = (selected + 1) % options.length; render(); }
+    if (key.name === 'return' || key.name === 'enter') return options[selected];
+    return undefined;
+  } });
+}
+
+export async function applyModelRouteSelection(provider, { input = process.stdin, output = process.stderr, rl = null, home, onRoute = () => {} } = {}) {
+  if (provider === 'platform') {
+    onRoute('platform');
+    output.write('Platform route selected. Saved provider keys remain available.\n');
+    return true;
+  }
+  if (!PROVIDERS.includes(provider)) return false;
+  try {
+    if (!readProviderKeys(home)[provider]) {
+      const key = await promptProviderKey(provider, { input, output, rl });
+      if (key === null) return false;
+      validateProviderKey(provider, key);
+      setProviderKey(provider, key, home);
+    } else {
+      selectProvider(provider, home);
+    }
+    onRoute('byok');
+    output.write(`${labels[provider]} BYOK selected. Your provider bills model usage.\n`);
+    return true;
+  } catch {
+    output.write('Could not select this route. Check the key format and local key-store permissions.\n');
+    return false;
+  }
+}
+
 async function collectKeys({ input, output, rl, render, onKey }) {
   if (!input.isTTY || typeof input.setRawMode !== 'function') throw new Error('Interactive /connect requires a TTY. Use --key-from-env for CI.');
   const previousRaw = Boolean(input.isRaw);

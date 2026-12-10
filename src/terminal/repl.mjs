@@ -70,7 +70,8 @@ import {
 } from '../state/verbosity.mjs';
 import { persistProjectArtifacts } from '../core/project-artifacts.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
-import { runConnectCommand } from '../ui/connect.mjs';
+import { readProviderKeys } from '../auth/provider-keys.mjs';
+import { applyModelRouteSelection, pickByokProvider, pickModelRoute, runConnectCommand } from '../ui/connect.mjs';
 import { byokHeaders } from '../core/byok-transport.mjs';
 import { ApprovalManager } from '../core/approval.mjs';
 import * as telemetry from '../telemetry/index.mjs';
@@ -461,7 +462,7 @@ function sessionModelOverrideEntries() {
 }
 
 function printModelCommandUsage() {
-  process.stderr.write(`  ${c.gray('Usage:')} /model              interactive per-role form\n`);
+  process.stderr.write(`  ${c.gray('Usage:')} /model              choose platform/BYOK route and session models\n`);
   process.stderr.write(`         /model <model>      set coding model directly\n`);
   process.stderr.write(`         /model <role> <model>\n`);
   process.stderr.write(`         /model ${NAMED_MODEL_MODES_LIST.join('|')}\n`);
@@ -643,11 +644,18 @@ async function printModelCatalog(ctx, filterCategory = null) {
   }
   const curated = catalog.filter(m => m?.harness_validated);
   const filter = filterCategory ? String(filterCategory).trim().toLowerCase() : null;
-  const visible = filter
-    ? curated.filter(m => modelMatchesCatalogFilter(m, filter))
+  const byokRoute = isByokModelRoute();
+  const selectedProvider = byokRoute ? readProviderKeys().activeProvider : null;
+  const sourceRows = byokRoute
+    ? catalog.filter(row => String(row.provider || '').toLowerCase() === selectedProvider)
     : curated;
+  const visible = filter
+    ? sourceRows.filter(m => modelMatchesCatalogFilter(m, filter))
+    : sourceRows;
 
-  process.stderr.write(`\n  ${c.bold('Platform catalog')} ${c.dim('(harness-validated, credit-priced)')}\n`);
+  const title = isByokModelRoute() ? 'BYOK models' : 'Platform catalog';
+  const billing = isByokModelRoute() ? 'provider-billed · uses your selected key' : 'harness-validated, credit-priced';
+  process.stderr.write(`\n  ${c.bold(title)} ${c.dim(`(${billing})`)}\n`);
   process.stderr.write(`  ${c.gray('─'.repeat(64))}\n`);
   if (!visible.length) {
     process.stderr.write(`  ${c.dim('(none published yet)')}\n`);
@@ -665,7 +673,7 @@ async function printModelCatalog(ctx, filterCategory = null) {
     printModelCatalogRows(rows);
   }
 
-  const rest = catalog.length - curated.length;
+  const rest = byokRoute ? 0 : catalog.length - curated.length;
   if (rest > 0) {
     process.stderr.write(`  ${c.dim(`+${rest} more models available on the BYOK route (--route byok, own API key)`)}\n`);
   }
@@ -721,7 +729,10 @@ async function printModelStatus(ctx = null) {
   process.stderr.write(`\n  ${c.bold('Models')}\n`);
   process.stderr.write(`  ${c.gray('─'.repeat(44))}\n`);
   process.stderr.write(`  ${c.gray('Active coding')} ${session.model || 'backend default'}\n`);
-  process.stderr.write(`  ${c.gray('Route        ')} ${session.routePreference || (session.isByok ? 'byok' : 'platform')}\n`);
+  const route = session.routePreference || (session.isByok ? 'byok' : 'platform');
+  let activeProvider = null;
+  try { activeProvider = readProviderKeys().activeProvider || null; } catch { /* status never exposes key material */ }
+  process.stderr.write(`  ${c.gray('Route        ')} ${route === 'byok' ? `BYOK${activeProvider ? ` · ${activeProvider}` : ''}` : 'platform · Bahulam credits'}\n`);
   if (session.modelMode) {
     process.stderr.write(`  ${c.gray('Mode         ')} ${session.modelMode}\n`);
   }
@@ -768,7 +779,50 @@ async function printModelStatus(ctx = null) {
 const MODEL_FORM_ROLES = ['reasoning', 'fast', 'explore', 'plan'];
 const MODEL_MEDIA_FORM_ROLES = ['image_analysis', 'image_generation'];
 
+async function chooseModelRoute(ctx) {
+  let selected;
+  try {
+    if (_rustTuiActive) {
+      const currentRoute = isByokModelRoute() ? 'byok' : 'platform';
+      const route = await rustTuiChoose(
+        'Choose model route',
+        [
+          { value: 'platform', label: `Platform · Bahulam credits${currentRoute === 'platform' ? ' · current' : ''}` },
+          { value: 'byok', label: `BYOK · provider billed${currentRoute === 'byok' ? ' · current' : ''}` },
+        ],
+        'Choose the billing route. BYOK uses your provider key and account.',
+      );
+      selected = route === 'byok'
+        ? await rustTuiChoose('Choose BYOK provider', ['nvidia', 'deepseek'].map(provider => ({
+          value: provider,
+          label: `${provider === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} · ${readProviderKeys()[provider] ? 'key saved' : 'key needed'}`,
+        })), 'Models are filtered to the selected provider.')
+        : route;
+    } else {
+      const route = await pickModelRoute({
+        rl: ctx?._rl || null,
+        currentRoute: isByokModelRoute() ? 'byok' : 'platform',
+      });
+      selected = route === 'byok'
+        ? await pickByokProvider({ rl: ctx?._rl || null })
+        : route;
+    }
+  } catch {
+    process.stderr.write(`  ${c.yellow('!')} ${c.dim('Could not read the local provider-key status. Check ~/.bahulam permissions.')}\n`);
+    return false;
+  }
+  if (!selected) return false;
+  return applyModelRouteSelection(selected, {
+    rl: ctx?._rl || null,
+    onRoute: route => {
+      session.routePreference = route;
+      persistSessionModelState(ctx);
+    },
+  });
+}
+
 async function openModelForm(ctx) {
+  if (!(await chooseModelRoute(ctx))) return;
   if (_rustTuiActive) {
     const catalog = await fetchModelCatalog(ctx) || [];
     const roles = [...MODEL_FORM_ROLES, ...MODEL_MEDIA_FORM_ROLES];
@@ -779,6 +833,12 @@ async function openModelForm(ctx) {
     let available = catalog.filter(row => row?.id && (['image_analysis', 'image_generation'].includes(role)
       ? modelCategory(row) === 'image' || modelCategory(row) === 'multimodal'
       : ['text', 'chat', 'multimodal'].includes(modelCategory(row))));
+    if (isByokModelRoute()) {
+      const provider = readProviderKeys().activeProvider;
+      available = available.filter(row => String(row.provider || '').toLowerCase() === provider);
+    } else {
+      available = available.filter(row => row.harness_validated);
+    }
     if (role === 'image_generation') available = available.filter(row => isImageGenerationModel(row));
     else if (role === 'image_analysis') available = available.filter(row => !isImageGenerationModel(row));
     const currentOverride = session.modelOverrides?.[role];
@@ -804,9 +864,9 @@ async function openModelForm(ctx) {
       return `${row.id} · ${row.provider || 'unknown'}${badgeStr}`;
     };
     const options = [
-      { value: '__default__', label: 'Backend default' },
+      ...(!isByokModelRoute() ? [{ value: '__default__', label: 'Platform backend default' }] : []),
       ...sorted.map(row => ({ value: row.id, label: rustTuiModelLabel(row) })),
-      ...(currentOverride && !available.some(row => row.id === currentOverride)
+      ...(!isByokModelRoute() && currentOverride && !available.some(row => row.id === currentOverride)
         ? [{ value: currentOverride, label: `${currentOverride} · current custom override` }]
         : []),
     ];
@@ -836,7 +896,17 @@ async function openModelForm(ctx) {
     current: (session.modelOverrides || {})[role] || null,
     defaultLabel: defaultsByRole[role] || null,
   }));
-  const catalog = await fetchModelCatalog(ctx);
+  const rawCatalog = await fetchModelCatalog(ctx);
+  const activeProvider = isByokModelRoute() ? readProviderKeys().activeProvider : null;
+  const catalog = rawCatalog?.filter(row => isByokModelRoute()
+    ? String(row.provider || '').toLowerCase() === activeProvider
+    : Boolean(row.harness_validated));
+  if (isByokModelRoute()) {
+    const availableIds = new Set((catalog || []).map(row => row.id));
+    for (const role of roles) {
+      if (role.current && !availableIds.has(role.current)) role.current = null;
+    }
+  }
   // No curated catalog (backend down, empty table, …): fall back to the
   // distinct models the backend already reported for this session so the
   // form is still navigable instead of a dead single-option row.
@@ -849,6 +919,9 @@ async function openModelForm(ctx) {
     roles,
     catalog: catalog || [],
     byok: isByokModelRoute(),
+    routeLabel: isByokModelRoute()
+      ? `BYOK${readProviderKeys().activeProvider ? ` · ${readProviderKeys().activeProvider}` : ''} · provider billed`
+      : 'Platform · Bahulam credits',
     fallbackIds,
     unavailableNote: catalog ? null : (_modelCatalogError || 'backend unreachable'),
   });

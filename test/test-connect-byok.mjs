@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from '../src/config/cli-args.mjs';
 import { readProviderKeys, removeProviderKey, selectedProviderKey, selectProvider, setProviderKey, validateProviderKey } from '../src/auth/provider-keys.mjs';
 import { byokHeaders, assertByokTransport } from '../src/core/byok-transport.mjs';
-import { renderProviderPicker, runConnectCommand, promptProviderKey } from '../src/ui/connect.mjs';
+import { renderModelRoutePicker, renderProviderPicker, runConnectCommand, pickModelRoute, pickByokProvider, applyModelRouteSelection, promptProviderKey } from '../src/ui/connect.mjs';
 import { BahulamStreamClient } from '../src/core/stream-client.mjs';
 import { LocalAgent } from '../src/core/local-agent.mjs';
 
@@ -118,6 +118,46 @@ test('centered picker, masked input and route switch keep key out of UI output',
     assert.equal(routes.at(-1), 'platform');
     await runConnectCommand('remove nvidia', { ...terminal, home: dir });
     assert.deepEqual(readProviderKeys(dir), {});
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('/model route picker presents only Platform and BYOK billing routes', () => {
+  const dir = home();
+  try {
+    setProviderKey('deepseek', sample.deepseek, dir);
+    const frame = renderModelRoutePicker({ selected: 1, currentRoute: 'byok', home: dir });
+    assert.match(frame, /Platform · Bahulam credits/);
+    assert.match(frame, /❯ BYOK · use your provider key  ✓ active/);
+    assert.doesNotMatch(frame, /NVIDIA|DeepSeek/);
+    assert.match(frame, /BYOK is billed by your provider/);
+    assert.equal(frame.includes(sample.deepseek), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('/model can select a provider, add its key masked, and enter BYOK route', async () => {
+  const dir = home();
+  try {
+    const terminal = ui();
+    let route = null;
+    const choosing = pickModelRoute({ ...terminal, home: dir, currentRoute: 'platform' });
+    setTimeout(() => terminal.input.write('\x1b[B\r'), 10);
+    const selectedRoute = await choosing;
+    assert.equal(selectedRoute, 'byok');
+    const choosingProvider = pickByokProvider({ ...terminal, home: dir });
+    setTimeout(() => terminal.input.write('\x1b[B\r'), 10);
+    const provider = await choosingProvider;
+    assert.equal(provider, 'deepseek');
+    const applying = applyModelRouteSelection(provider, {
+      ...terminal,
+      home: dir,
+      onRoute: value => { route = value; },
+    });
+    setTimeout(() => terminal.input.write(sample.deepseek + '\r'), 10);
+    assert.equal(await applying, true);
+    assert.equal(route, 'byok');
+    assert.equal(readProviderKeys(dir).activeProvider, 'deepseek');
+    assert.equal(terminal.text.includes(sample.deepseek), false);
+    assert.match(terminal.text, /provider bills model usage/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
