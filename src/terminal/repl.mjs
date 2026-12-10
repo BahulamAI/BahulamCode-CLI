@@ -7356,10 +7356,9 @@ export async function startTerminalRepl() {
         }
       }
 
-      // PRD-091 Phase 3 preview: BAHULAM_USE_GATEWAY_LOOP=1 routes the
-      // turn through the gateway's /v1/agent/turn (thin CLI loop) instead
-      // of the local bundled runtime. Session is bootstrapped lazily on
-      // first turn and reused across the REPL. Falls through to the
+      // BAHULAM_USE_GATEWAY_LOOP=1 bootstraps a gateway session, then sends
+      // each model turn to the gateway's chat completions route. The CLI
+      // keeps prompt assembly and tool dispatch. Falls through to the
       // existing local-agent path when the flag is unset (default today).
       const _useGatewayLoop = runtimeMode === 'remote' && process.env.BAHULAM_USE_GATEWAY_LOOP === '1';
       let _turnIterable;

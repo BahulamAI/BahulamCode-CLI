@@ -661,9 +661,8 @@ export class LocalAgent {
     }
 
     async _callLLM(systemPrompt, messages, tools, modelOverride = this.model) {
-        // Local orchestration still uses the shared Bahulam Gateway for model
-        // access. The gateway resolves identity, credits/BYOK, and provider
-        // routing; this process owns the ReAct/tool loop.
+        // Local orchestration uses the shared Bahulam Gateway when signed in;
+        // this process owns the ReAct/tool loop and the backend-selected route.
         if (this.gatewayUrl && this.gatewayToken) {
             return this._callGateway(systemPrompt, messages, tools, modelOverride);
         }
@@ -698,6 +697,14 @@ export class LocalAgent {
         const base = this.gatewayUrl.endsWith('/v1')
             ? this.gatewayUrl
             : `${this.gatewayUrl}/v1`;
+        const { byokHeaders, assertByokTransport, gatewayChatCompletionsUrl } = await import('./byok-transport.mjs');
+        const routeHeaders = this.routePreference === 'byok'
+            ? byokHeaders('byok', { fromEnv: Boolean(this.keyFromEnv), provider: typeof this.keyFromEnv === 'string' ? this.keyFromEnv : null })
+            : {};
+        const url = gatewayChatCompletionsUrl(base, {
+            route: this.routePreference,
+            provider: routeHeaders['X-Bahulam-Byok-Provider'],
+        });
         const headers = {
             Authorization: `Bearer ${this.gatewayToken}`,
             'Content-Type': 'application/json',
@@ -709,9 +716,8 @@ export class LocalAgent {
         if (this.sessionId) headers['X-Bahulam-Session-ID'] = this.sessionId;
         if (this.executionId) headers['X-Bahulam-Execution-ID'] = this.executionId;
         if (this.routePreference === 'byok') {
-            const { byokHeaders, assertByokTransport } = await import('./byok-transport.mjs');
-            assertByokTransport(`${base}/chat/completions`);
-            Object.assign(headers, byokHeaders('byok', { fromEnv: Boolean(this.keyFromEnv), provider: typeof this.keyFromEnv === 'string' ? this.keyFromEnv : null }));
+            assertByokTransport(url);
+            Object.assign(headers, routeHeaders);
         }
 
         const body = {
@@ -725,7 +731,7 @@ export class LocalAgent {
         };
         let resp;
         try {
-            resp = await fetchWithRetry(`${base}/chat/completions`, {
+            resp = await fetchWithRetry(url, {
                 method: 'POST',
                 headers,
                 body: JSON.stringify(body),

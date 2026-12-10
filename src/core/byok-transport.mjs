@@ -7,6 +7,19 @@ export function assertByokTransport(url) {
   throw new Error('BYOK requires HTTPS or a localhost gateway.');
 }
 
+/** Select the gateway endpoint already resolved by the caller's route choice. */
+export function gatewayChatCompletionsUrl(baseUrl, { route = 'platform', provider = null } = {}) {
+  let base = String(baseUrl || '').replace(/\/+$/, '');
+  if (!base) throw new Error('Bahulam Gateway URL is not configured.');
+  if (!base.endsWith('/v1')) base += '/v1';
+  if (route !== 'byok') return `${base}/chat/completions`;
+  const selected = String(provider || '').trim().toLowerCase();
+  if (!['nvidia', 'deepseek'].includes(selected)) {
+    throw new Error('Select a supported BYOK provider before calling Bahulam Gateway.');
+  }
+  return `${base}/providers/${selected}/chat/completions`;
+}
+
 /** Resolve only after an explicit BYOK route was selected. Never serialize the key. */
 export function byokHeaders(route, { fromEnv = false, provider = null, home, env } = {}) {
   if (route !== 'byok') return {};

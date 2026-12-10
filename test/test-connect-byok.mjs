@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { parseArgs } from '../src/config/cli-args.mjs';
 import { readProviderKeys, removeProviderKey, selectedProviderKey, selectProvider, setProviderKey, validateProviderKey } from '../src/auth/provider-keys.mjs';
-import { byokHeaders, assertByokTransport } from '../src/core/byok-transport.mjs';
+import { byokHeaders, assertByokTransport, gatewayChatCompletionsUrl } from '../src/core/byok-transport.mjs';
 import { renderModelRoutePicker, renderProviderPicker, runConnectCommand, pickModelRoute, pickByokProvider, applyModelRouteSelection, promptProviderKey } from '../src/ui/connect.mjs';
 import { BahulamStreamClient } from '../src/core/stream-client.mjs';
 import { LocalAgent } from '../src/core/local-agent.mjs';
@@ -95,6 +95,14 @@ test('header is BYOK-only and key never appears in route metadata or body', asyn
     if (previous === undefined) delete process.env.BAHULAM_HOME; else process.env.BAHULAM_HOME = previous;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('gateway endpoint follows the selected Platform or provider-specific BYOK route', () => {
+  assert.equal(gatewayChatCompletionsUrl('https://gateway.example', { route: 'platform' }),
+    'https://gateway.example/v1/chat/completions');
+  assert.equal(gatewayChatCompletionsUrl('https://gateway.example/v1/', { route: 'byok', provider: 'deepseek' }),
+    'https://gateway.example/v1/providers/deepseek/chat/completions');
+  assert.throws(() => gatewayChatCompletionsUrl('https://gateway.example/v1', { route: 'byok' }), /supported BYOK provider/);
 });
 
 test('centered picker, masked input and route switch keep key out of UI output', async () => {
@@ -206,8 +214,8 @@ test('local gateway call forwards key in header and scrubs transport errors', as
     process.env.BAHULAM_HOME = dir;
     setProviderKey('deepseek', sample.deepseek, dir);
     let request;
-    globalThis.fetch = async (_url, opts) => {
-      request = opts;
+    globalThis.fetch = async (url, opts) => {
+      request = { url, ...opts };
       return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'ok' } }], usage: {} }) };
     };
     const agent = new LocalAgent({ model: 'deepseek-chat', gatewayUrl: 'https://gateway.example', gatewayToken: 'token', routePreference: 'byok', toolExecutor: {} });
@@ -215,6 +223,7 @@ test('local gateway call forwards key in header and scrubs transport errors', as
     assert.equal(request.headers['X-Bahulam-Byok-Key'], sample.deepseek);
     assert.equal(request.headers['X-Bahulam-Byok-Provider'], 'deepseek');
     assert.equal(request.headers['X-Bahulam-Model-Route'], 'byok');
+    assert.equal(request.url, 'https://gateway.example/v1/providers/deepseek/chat/completions');
     assert.equal(request.body.includes(sample.deepseek), false);
     globalThis.fetch = async () => { throw new Error(`echo ${sample.deepseek}`); };
     await assert.rejects(() => agent._callGateway('system', [], [], 'deepseek-chat'), error => !error.message.includes(sample.deepseek));
