@@ -777,6 +777,7 @@ const MODEL_MEDIA_FORM_ROLES = ['image_analysis', 'image_generation'];
 async function chooseModelRoute(ctx) {
   let selected;
   let replaceKey = false;
+  let keyValue;
   try {
     if (_rustTuiActive) {
       const currentRoute = isByokModelRoute() ? 'byok' : 'platform';
@@ -794,13 +795,22 @@ async function chooseModelRoute(ctx) {
           label: `${provider === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} · ${readProviderKeys()[provider] ? 'key saved' : 'key needed'}`,
         })), 'Models are filtered to the selected provider.')
         : route;
-      if (selected && selected !== 'platform' && readProviderKeys()[selected]) {
-        const action = await rustTuiChoose(`${selected === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} key is saved`, [
-          { value: 'use', label: 'Use saved key' },
-          { value: 'replace', label: 'Replace saved key' },
-        ], 'Choose whether to keep the saved key or enter a replacement.');
-        if (!action) return false;
-        replaceKey = action === 'replace';
+      if (selected && selected !== 'platform') {
+        const providerLabel = selected === 'nvidia' ? 'NVIDIA' : 'DeepSeek';
+        if (readProviderKeys()[selected]) {
+          const action = await rustTuiChoose(`${providerLabel} key is saved`, [
+            { value: 'use', label: 'Use saved key' },
+            { value: 'replace', label: 'Replace saved key' },
+          ], 'Choose whether to keep the saved key or enter a replacement.');
+          if (!action) return false;
+          replaceKey = action === 'replace';
+        }
+        if (replaceKey || !readProviderKeys()[selected]) {
+          keyValue = await rustTuiChoose(`Enter ${providerLabel} API key`, [],
+            'Paste the new key. Input is masked and saved locally.',
+            { allowFreeText: true, maskFreeText: true, freeTextLabel: 'Enter key (masked)' });
+          if (!keyValue) return false;
+        }
       }
     } else {
       const route = await pickModelRoute({
@@ -824,6 +834,7 @@ async function chooseModelRoute(ctx) {
   return applyModelRouteSelection(selected, {
     rl: ctx?._rl || null,
     replaceKey,
+    keyValue,
     onRoute: route => {
       session.routePreference = route;
       persistSessionModelState(ctx);
@@ -6553,27 +6564,6 @@ export async function startTerminalRepl() {
         if (isInputDockMounted()) unmountInputDock();
         const rest = input.slice('/connect'.length);
         await runConnectCommand(rest, { rl, onRoute: route => { session.routePreference = route; persistSessionModelState(ctx); } });
-      } finally {
-        directCommandActive = false;
-        if (returnView) await openRustView(returnView);
-        else { restoreNodeDock(); showPrompt(); }
-      }
-      return;
-    }
-    // The Rust renderer owns stdin, so Node's masked /model key prompt cannot
-    // receive input while it is active. Run the interactive model picker in
-    // the default terminal view, then restore the user's Rust view.
-    if (!followupId && _rustTuiActive && /^\/model(?:\s+form)?$/i.test(input)) {
-      const returnView = currentRustView;
-      directCommandActive = true;
-      try {
-        if (_rustTuiHost) {
-          const host = _rustTuiHost;
-          await new Promise(resolve => { host.child.once('close', resolve); host.close(); });
-        }
-        if (_dockTickTimer) { clearInterval(_dockTickTimer); _dockTickTimer = null; }
-        if (isInputDockMounted()) unmountInputDock();
-        await handleCommand(input, ctx);
       } finally {
         directCommandActive = false;
         if (returnView) await openRustView(returnView);

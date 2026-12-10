@@ -104,7 +104,7 @@ export async function pickSavedKeyAction(provider, { input = process.stdin, outp
   } });
 }
 
-export async function applyModelRouteSelection(provider, { input = process.stdin, output = process.stderr, rl = null, home, replaceKey = false, onRoute = () => {} } = {}) {
+export async function applyModelRouteSelection(provider, { input = process.stdin, output = process.stderr, rl = null, home, replaceKey = false, keyValue, onRoute = () => {} } = {}) {
   if (provider === 'platform') {
     onRoute('platform');
     output.write('Platform route selected. Saved provider keys remain available.\n');
@@ -113,7 +113,7 @@ export async function applyModelRouteSelection(provider, { input = process.stdin
   if (!PROVIDERS.includes(provider)) return false;
   try {
     if (!readProviderKeys(home)[provider] || replaceKey) {
-      const key = await promptProviderKey(provider, { input, output, rl });
+      const key = keyValue === undefined ? await promptProviderKey(provider, { input, output, rl }) : keyValue;
       if (key === null) return false;
       validateProviderKey(provider, key);
       setProviderKey(provider, key, home);
