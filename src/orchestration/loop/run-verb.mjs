@@ -10,6 +10,7 @@ import { createEventHub, resolveShardModule } from './adapters.mjs';
 import { makeEmissionLayer } from './emit-layer.mjs';
 import { wireProcessSignals } from './graceful-exit.mjs';
 import { contract } from './contract-fallback.mjs';
+import { paint } from '../../ui/palette.mjs';
 
 export function parseRunArgs(argv) {
   const opts = {
@@ -118,7 +119,7 @@ export async function runLoopVerb(argv, io = defaultIo()) {
   } catch (error) {
     wired.cleanup();
     const result = await coordinator.finalize('infra_error', { exit_code: null }).catch(() => null);
-    io.err.write(`\x1b[31m✗ run failed: ${error.message}\x1b[0m\n`);
+    io.err.write(paint.state.danger('✗ run failed: ' + error.message) + '\n');
     if (result) renderFinal(result, opts, io, system);
     return 1;
   }
@@ -128,7 +129,7 @@ async function makeSystem({ projectRoot, opts, io }) {
   const logger = {
     debug: (...args) => io.err.write(`[debug] ${args.join(' ')}\n`),
     info: (...args) => io.err.write(`[info] ${args.join(' ')}\n`),
-    warn: (...args) => io.err.write(`\x1b[33m[warn] ${args.join(' ')}\x1b[0m\n`),
+    warn: (...args) => io.err.write(paint.state.warn('[warn] ' + args.join(' ')) + '\n'),
   };
   const teardown = createTeardownManager({ logger });
   const workerPort = computeWorkerPort(projectRoot);
@@ -561,7 +562,7 @@ function renderFinal(result, opts, io, system) {
     })}\n`);
     return;
   }
-  io.err.write(`\x1b[2mrun ${result?.run_id ?? '?'} ended: ${result?.terminal_reason} exit_code=${result?.exit_code ?? ''} events=${result?.event_count ?? 0}\x1b[0m\n`);
+  io.err.write(paint.dim('run ' + (result?.run_id ?? '?') + ' ended: ' + result?.terminal_reason + ' exit_code=' + (result?.exit_code ?? '') + ' events=' + (result?.event_count ?? 0)) + '\n');
 }
 
 async function renderPlain(events, io, system) {

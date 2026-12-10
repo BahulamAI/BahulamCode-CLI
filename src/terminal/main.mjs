@@ -18,6 +18,7 @@ import { parseArgs } from '../config/cli-args.mjs';
 import * as telemetry from '../telemetry/index.mjs';
 import { bahulamHome } from '../core/paths.mjs';
 import { BahulamAuth as Auth } from '../auth/bahulam-auth.mjs';
+import { paint } from '../ui/palette.mjs';
 
 // ── Subcommands ──
 
@@ -211,7 +212,7 @@ async function main() {
         if (fs.existsSync(metaPath)) {
           const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
           if (meta.dashboard_url) {
-            process.stderr.write(`\x1b[2mOpening dashboard for session ${sid}…\x1b[0m\n`);
+            process.stderr.write(paint.dim('Opening dashboard for session ' + sid + '…') + '\n');
             const { execSync } = await import('node:child_process');
             const cmd = process.platform === 'darwin' ? 'open'
                       : process.platform === 'win32' ? 'start'
@@ -279,7 +280,7 @@ async function main() {
         const code = await workbenchRepoVerb(subcommandArgs.slice(1));
         if (typeof code === 'number') process.exit(code || 0);
       } catch (err) {
-        process.stderr.write(`\x1b[31m✗ workbench repo failed: ${err.message}\x1b[0m\n`);
+        process.stderr.write(paint.state.danger('✗ workbench repo failed: ' + err.message) + '\n');
         process.exit(1);
       }
       return;
@@ -290,7 +291,7 @@ async function main() {
         const code = await workbenchStatusVerb(subcommandArgs.slice(1));
         if (typeof code === 'number') process.exit(code || 0);
       } catch (err) {
-        process.stderr.write(`\x1b[31m✗ workbench status failed: ${err.message}\x1b[0m\n`);
+        process.stderr.write(paint.state.danger('✗ workbench status failed: ' + err.message) + '\n');
         process.exit(1);
       }
       return;
@@ -311,7 +312,7 @@ async function main() {
       const code = await runLoopVerb(subcommandArgs);
       process.exit(code || 0);
     } catch (err) {
-      process.stderr.write(`\x1b[31m✗ run failed: ${err.message}\x1b[0m\n`);
+      process.stderr.write(paint.state.danger('✗ run failed: ' + err.message) + '\n');
       process.exit(1);
     }
     return;
@@ -323,7 +324,7 @@ async function main() {
       const code = await replayVerb(subcommandArgs);
       process.exit(code || 0);
     } catch (err) {
-      process.stderr.write(`\x1b[31m✗ replay failed: ${err.message}\x1b[0m\n`);
+      process.stderr.write(paint.state.danger('✗ replay failed: ' + err.message) + '\n');
       process.exit(1);
     }
     return;
@@ -352,7 +353,7 @@ async function main() {
     try {
       await runSkillsCommand(subcommandArgs);
     } catch (err) {
-      process.stderr.write(`\x1b[31m✗ Skills command failed: ${err.message}\x1b[0m\n`);
+      process.stderr.write(paint.state.danger('✗ Skills command failed: ' + err.message) + '\n');
       process.exitCode = 1;
     }
     return;
@@ -365,10 +366,10 @@ async function main() {
       telemetry.track('login_shown', { method: 'cli_subcommand' });
       await auth.login();
       telemetry.track('login_completed', { method: 'cli_subcommand' });
-      process.stderr.write('\x1b[32m✓ Login successful!\x1b[0m\n');
+      process.stderr.write(paint.state.success('✓ Login successful!') + '\n');
       return;
     } catch (err) {
-      process.stderr.write(`\x1b[31m✗ Login failed: ${err.message}\x1b[0m\n`);
+      process.stderr.write(paint.state.danger('✗ Login failed: ' + err.message) + '\n');
       process.exit(1);
     }
   }
@@ -378,9 +379,9 @@ async function main() {
     const auth = new BahulamAuth();
     const success = auth.logout();
     if (success) {
-      process.stderr.write('\x1b[32m✓ Signed out. Credentials cleared.\x1b[0m\n');
+      process.stderr.write(paint.state.success('✓ Signed out. Credentials cleared.') + '\n');
     } else {
-      process.stderr.write('\x1b[33m! No credentials to clear.\x1b[0m\n');
+      process.stderr.write(paint.state.warn('! No credentials to clear.') + '\n');
     }
     return;
   }
@@ -420,9 +421,9 @@ async function main() {
     if (subcommandArgs[0] === 'install' || subcommandArgs[0] === 'pull') {
       const verb = subcommandArgs[0];
       const rest = subcommandArgs.slice(1);
-      process.stderr.write(`\x1b[33m!\x1b[0m \`bahulam plugin ${verb}\` moved to top-level. Use:\n`);
-      process.stderr.write(`    \x1b[36mbahulam install ${rest.join(' ')}\x1b[0m   (pack — registry, scaffolds around pi:, git/tarball/local)\n`);
-      process.stderr.write(`    \x1b[36mbahulam pull ${rest.join(' ')}\x1b[0m      (ingredient only — pi: sources)\n`);
+      process.stderr.write(paint.state.warn('!') + ' `bahulam plugin ' + verb + '` moved to top-level. Use:\n');
+      process.stderr.write('    ' + paint.brand.data('bahulam install ' + rest.join(' ')) + '   (pack — registry, scaffolds around pi:, git/tarball/local)\n');
+      process.stderr.write('    ' + paint.brand.data('bahulam pull ' + rest.join(' ')) + '      (ingredient only — pi: sources)\n');
       process.exit(2);
     }
     const args = parsePluginArgs(subcommandArgs);
@@ -443,9 +444,9 @@ async function main() {
 
   if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
     process.stderr.write(`
-  \x1b[1m\x1b[36mBahulam Code v${cliVersion}\x1b[0m — Bahulam's coding agent — bahulam.ai
+  Bahulam Code v${cliVersion} — Bahulam's coding agent — bahulam.ai
 
-  \x1b[1mUsage:\x1b[0m
+  Usage:
     bahulam                        Start interactive REPL
     bahulam "instruction"          Run a single instruction
     bahulam --agent <slug> -p "x"  Run a named agent (local deterministic graph)
@@ -484,7 +485,7 @@ async function main() {
     bahulam mcp test <name>        Test an MCP server connection
     bahulam version                Show version
 
-  \x1b[1mDaemon:\x1b[0m
+  Daemon:
     bahulam list               List detached daemon sessions
     bahulam attach <id>        Attach to a running daemon
     bahulam stop <id>          Stop a running daemon
@@ -492,12 +493,12 @@ async function main() {
     bahulam remote enable      Enable relay connection
     bahulam remote disable     Disable relay connection (kill switch)
 
-  \x1b[1mLocal Workspaces:\x1b[0m
+  Local Workspaces:
     bahulam workspace open [path]  Start localhost workspace service
     bahulam workspace list         List recent local workspace sessions
     bahulam local open [path]      Alias for workspace open
 
-  \x1b[1mPacks & ingredients:\x1b[0m
+  Packs & ingredients:
     bahulam pull pi:<name>         Pull a pi ingredient (composable, not runnable on its own)
     bahulam install pi:<name>      Pull ingredient + scaffold a full Bahulam pack around it
     bahulam install <name>         Install from awesome-bahulam-plugins
@@ -508,19 +509,19 @@ async function main() {
     bahulam plugin remove <name>   Remove an installed pack
     bahulam plugin <name> [path]   Open a workspace with an installed pack
 
-  \x1b[1mAnalytics:\x1b[0m
+  Analytics:
     bahulam sessions               List recent local sessions
     bahulam stats                  Show aggregate local session stats
     bahulam history                Show recent prompt history
 
-  \x1b[1mSkills:\x1b[0m
+  Skills:
     bahulam skills list [--all|--project]
     bahulam skills view <name> [resource]
     bahulam skills install <path-or-git-url> [--project] [--force]
     bahulam skills update <name> [--project]
     bahulam skills remove <name> [--project]
 
-  \x1b[1mREPL Commands:\x1b[0m
+  REPL Commands:
     /help                   Show available commands
     /stats                  Session metrics (tokens, cost, tools)
     /cost                   Detailed cost breakdown by model
@@ -543,12 +544,12 @@ async function main() {
     /attach clipboard       Attach image copied to macOS/Windows clipboard
     /exit                   Exit the REPL
 
-  \x1b[1mKeyboard:\x1b[0m
+  Keyboard:
     Esc                     Cancel current execution
     Space                   Pause / resume execution
     Ctrl+C                  Exit
 
-  \x1b[1mEnvironment:\x1b[0m
+  Environment:
     TARANG_ENV              Set backend (local, treetop, production)
     ANTHROPIC_API_KEY       Direct Anthropic API key
     OPENROUTER_API_KEY      OpenRouter API key
@@ -559,7 +560,7 @@ async function main() {
     BAHULAM_TTY_MODE=stable Scrollback-safe transcript if fixed dock redraws leak
     BAHULAM_BLOCK_SEPARATOR Transcript separator: subtle (default), space, dotted, or off
 
-  \x1b[2mDocs: https://bahulam.ai\x1b[0m
+  Docs: https://bahulam.ai
 `);
     return;
   }
@@ -620,15 +621,15 @@ async function main() {
       cwd: process.cwd(),
       prompt: initialPrompt || null,
     });
-    process.stderr.write(`\x1b[2mdaemon spawned pid=${pid}, waiting for session id…\x1b[0m\n`);
+    process.stderr.write(paint.dim('daemon spawned pid=' + pid + ', waiting for session id…') + '\n');
     const sid = await waitForSession();
     if (sid) {
-      process.stderr.write(`\x1b[32m✓\x1b[0m ${sid}\n`);
-      process.stderr.write(`  \x1b[2mattach:\x1b[0m bahulam attach ${sid}\n`);
-      process.stderr.write(`  \x1b[2mstop:  \x1b[0m bahulam stop ${sid}\n`);
+      process.stderr.write(paint.state.success('✓') + ' ' + sid + '\n');
+      process.stderr.write('  ' + paint.dim('attach:') + ' bahulam attach ' + sid + '\n');
+      process.stderr.write('  ' + paint.dim('stop:  ') + ' bahulam stop ' + sid + '\n');
       process.exit(0);
     } else {
-      process.stderr.write(`\x1b[33m! daemon spawned (pid ${pid}) but no session id visible after 15s. Check \`bahulam list\`.\x1b[0m\n`);
+      process.stderr.write(paint.state.warn('! daemon spawned (pid ' + pid + ') but no session id visible after 15s. Check `bahulam list`.') + '\n');
       process.exit(2);
     }
   }
@@ -642,7 +643,7 @@ async function main() {
     const { findSessionForCwd } = await import('../daemon/daemonize.mjs');
     const existing = await findSessionForCwd(process.cwd());
     if (existing) {
-      process.stderr.write(`\x1b[2mattaching to existing daemon ${existing} (BAHULAM_AUTO_ATTACH)…\x1b[0m\n`);
+      process.stderr.write(paint.dim('attaching to existing daemon ' + existing + ' (BAHULAM_AUTO_ATTACH)…') + '\n');
       const { attachToSession } = await import('../daemon/attach-client.mjs');
       const code = await attachToSession(existing);
       process.exit(code || 0);
@@ -681,6 +682,6 @@ async function main() {
 }
 
 main().catch(err => {
-  process.stderr.write(`\x1b[31mFatal: ${err.message}\x1b[0m\n`);
+  process.stderr.write(paint.state.danger('Fatal: ' + err.message) + '\n');
   process.exit(1);
 });

@@ -91,7 +91,10 @@ async function resolveRenderPipeline({ renderer, plain }) {
     const resolved = await resolveShardModule({ shard: 'tui', wantedExports: ['renderPlainStream'] });
     if (resolved) {
       return {
-        name: resolved.spec,
+        // Never surface the raw shard specifier ("../../tui/index.mjs") in
+        // console output: replay log lines must stay tui-path-token-free for
+        // the AC-15 / emiss verifiers (FIND-2).
+        name: 'plain',
         async render(events, { verbose }) {
           return resolved.module.renderPlainStream(events, { verbose });
         },
