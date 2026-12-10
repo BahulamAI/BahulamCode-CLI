@@ -25,7 +25,7 @@ import { Writable as _WritableStream } from 'node:stream';
 import { c, progressBar, spinner, inPlace, renderMarkdown, renderDiff, formatElapsed, formatCost, stripAnsi } from './ansi.mjs';
 import { calculateCost, formatCostValue, formatTokens, costToCredits, formatCredits, isSubscriptionIncluded } from '../core/pricing.mjs';
 import { BahulamStreamClient, EVENT_TYPES } from '../core/stream-client.mjs';
-import { LocalAgent, toOpenAIMessage } from '../core/local-agent.mjs';
+import { LocalAgent } from '../core/local-agent.mjs';
 import { collapseMessages } from '../core/context-reduction.mjs';
 import { AgentHistoryTurnBuilder } from '../core/agent-history.mjs';
 import { JsonlWriter } from '../core/jsonl-writer.mjs';
@@ -44,11 +44,6 @@ import { startRelayBridge } from '../daemon/relay-client.mjs';
 import { loadRemoteConfig } from '../commands/remote.mjs';
 import { createToolExecutor } from '../core/tool-executor.mjs';
 import { isSensitiveConfigPath } from '../core/safety.mjs';
-// PRD-091 Phase 3 preview: opt-in gateway loop path. Set
-// BAHULAM_USE_GATEWAY_LOOP=1 to route the REPL's turn through
-// /v1/agent/turn instead of the local bundled runtime. Falls back to
-// the existing local-agent path if the flag is unset.
-import { createAgentLoop, createGatewaySession } from '../core/loop.mjs';
 import { buildWorkScope, promptProjectRoots } from '../core/work-scope.mjs';
 import { CheckpointManager } from '../core/checkpoints.mjs';
 import { HookRunner } from '../config/hook-runner.mjs';
@@ -6842,16 +6837,13 @@ export async function startTerminalRepl() {
     let turnCompleted = false;
     let turnCancelled = false;
     let turnFailed = false;
-    let gatewayInterventions;
     const followups = new TurnFollowups({
       persist: async (item, options) => {
         await jsonlWriter.persistFollowup(item, options);
         if (options?.initial) session.history.push({ role: 'user', content: item.instruction, interventionId: item.id });
       },
       send: (instruction, options) => {
-        if (!gatewayInterventions) return client.sendIntervention(instruction, options);
-        gatewayInterventions.push({ instruction, id: options.idempotencyKey });
-        return { status: 'accepted' };
+        return client.sendIntervention(instruction, options);
       },
       onDelivered: item => {
         agentTurnHistory.addUserMessage(item.instruction);
@@ -7356,45 +7348,7 @@ export async function startTerminalRepl() {
         }
       }
 
-      // BAHULAM_USE_GATEWAY_LOOP=1 bootstraps a gateway session, then sends
-      // each model turn to the gateway's chat completions route. The CLI
-      // keeps prompt assembly and tool dispatch. Falls through to the
-      // existing local-agent path when the flag is unset (default today).
-      const _useGatewayLoop = runtimeMode === 'remote' && process.env.BAHULAM_USE_GATEWAY_LOOP === '1';
-      let _turnIterable;
-      if (_useGatewayLoop) {
-        if (!session.gatewaySession) {
-          try {
-            session.gatewaySession = await createGatewaySession({
-              workspace: process.env.BAHULAM_WORKSPACE || 'kepler-code',
-              model: process.env.BAHULAM_MODEL || undefined,
-            });
-            process.stderr.write(
-              `  ${c.dim(`[gateway] session ${session.gatewaySession.session_id.slice(0, 20)}… ${session.gatewaySession.tool_schemas.length} tools, model=${session.gatewaySession.model}`)}\n`,
-            );
-          } catch (err) {
-            process.stderr.write(`  ${c.warn(`[gateway] session create failed: ${err.message}`)}\n`);
-            process.stderr.write(`  ${c.dim('falling back to local-agent path')}\n`);
-            session.gatewaySession = null;  // don't retry every turn
-          }
-        }
-        if (session.gatewaySession) {
-          session.gatewaySession.routePreference = session.routePreference;
-          session.gatewaySession.keyFromEnv = cliArgs.keyFromEnv;
-          gatewayInterventions = [];
-          _turnIterable = createAgentLoop({
-            projectPrompt: execContext.project_context?.prompt_block,
-            interventions: gatewayInterventions,
-            session: session.gatewaySession,
-            messages: session.agentHistory.flatMap(toOpenAIMessage),
-            toolExecutor,
-          });
-        }
-      }
-      if (!_turnIterable) {
-        _turnIterable = client.execute(input, execContext, session.agentHistory);
-      }
-      for await (const event of _turnIterable) {
+      for await (const event of client.execute(input, execContext, session.agentHistory)) {
         jsonlWriter.writeBahulamEvent(event);
         await followups.observe(event);
         if (event.type === 'complete') turnCompleted = true;
