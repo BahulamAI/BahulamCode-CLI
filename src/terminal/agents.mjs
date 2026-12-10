@@ -325,6 +325,7 @@ export async function runAgentDefinition(agentDefinition, instruction, ctx, sess
     toolExecutor,
     approvalManager: agentApproval,
     pluginRegistry: options.pluginRegistry || ctx.pluginRegistry || null,
+    keyFromEnv: ctx.keyFromEnv || null,
   });
 
   session.turns++;

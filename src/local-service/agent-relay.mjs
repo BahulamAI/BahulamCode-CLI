@@ -8,7 +8,6 @@ import { mcpError } from '../mcp/credentials.mjs';
 
 import { instructionContext } from '../core/context-envelope.mjs';
 import { loadProjectContext } from '../core/project-context-loader.mjs';
-import { buildProviderSecrets } from '../core/provider-secrets.mjs';
 import * as fs from 'node:fs';
 import { AssistantMessageStream } from './chat-presentation.mjs';
 import * as path from 'node:path';
@@ -965,11 +964,6 @@ export class LocalAgentRelay {
     }
     if (this.creds.modelMode) execContext.model_mode = this.creds.modelMode;
     if (this.creds.routePreference) execContext.model_route = this.creds.routePreference;
-    const providerSecrets = buildProviderSecrets(this.creds);
-    if (Object.keys(providerSecrets).length) {
-      execContext.provider_secrets = providerSecrets;
-      execContext.model_route = 'byok';
-    }
     return execContext;
   }
 

@@ -70,7 +70,8 @@ import {
 } from '../state/verbosity.mjs';
 import { persistProjectArtifacts } from '../core/project-artifacts.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
-import { buildProviderSecrets } from '../core/provider-secrets.mjs';
+import { runConnectCommand } from '../ui/connect.mjs';
+import { byokHeaders } from '../core/byok-transport.mjs';
 import { ApprovalManager } from '../core/approval.mjs';
 import * as telemetry from '../telemetry/index.mjs';
 import { resolveBackendUrl, resolveGatewayUrl } from '../core/backend-url.mjs';
@@ -3551,11 +3552,6 @@ async function prepareDirectAgentRunContext(ctx, instruction = '') {
     profileModels: { reasoning: session.model },
   });
   applyModelSelection(execContext, modelSelection);
-  const providerSecrets = buildProviderSecrets(ctx?.auth?.loadCredentials?.());
-  if (Object.keys(providerSecrets).length) {
-    execContext.provider_secrets = providerSecrets;
-    execContext.model_route = 'byok';
-  }
   return execContext;
 }
 
@@ -3575,8 +3571,10 @@ function makeDispatchContext(ctx) {
     modelTransport: ctx.runtimeMode === 'local' ? 'gateway' : 'direct',
     gatewayUrl: ctx.runtimeMode === 'local' ? ctx.gatewayUrl : null,
     gatewayToken: ctx.runtimeMode === 'local' ? creds.token : null,
+    routePreference: session.routePreference,
+    keyFromEnv: ctx.keyFromEnv,
     sessionId: session.id || ctx.localSessionId,
-    defaultModel: session.model || cliArgs.model || null,
+    defaultModel: session.model || ctx.cliArgs?.model || null,
     cwd: safeCwd(),
   };
 }
@@ -3908,6 +3906,10 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
       } catch (err) {
         process.stderr.write(`${c.red('✗ Login failed: ' + err.message)}\n`);
       }
+      return;
+
+    case '/connect':
+      await runConnectCommand(rest, { rl: ctx._rl, onRoute: route => { session.routePreference = route; persistSessionModelState(ctx); } });
       return;
 
     case '/whoami': {
@@ -4835,6 +4837,8 @@ export async function startTerminalRepl() {
   safeCwd(); // prime the cache in repl-utils.mjs for later recovery
 
   const cliArgs = parseArgs(process.argv.slice(2));
+  if (cliArgs.keyFromEnv && cliArgs.route !== 'byok') throw new Error('--key-from-env requires --route byok.');
+  if (cliArgs.keyFromEnv) byokHeaders('byok', { fromEnv: true, provider: typeof cliArgs.keyFromEnv === 'string' ? cliArgs.keyFromEnv : null });
   const runtimeMode = cliArgs.runtimeMode || 'remote';
   const gatewayUrl = resolveGatewayUrl();
   const localSessionId = `local_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
@@ -4937,6 +4941,8 @@ export async function startTerminalRepl() {
     runtimeMode,
     gatewayUrl,
     localSessionId,
+    keyFromEnv: cliArgs.keyFromEnv,
+    cliArgs,
   };
   ctx.refreshAuth = createSessionAuthSync({ auth, session });
   const rustPreviewedAttachments = new Set();
@@ -6450,6 +6456,27 @@ export async function startTerminalRepl() {
       if (returnView) emitRustCommandResult('! command', result?.code === 0 ? 'Direct command finished.' : 'Direct command ended; check the terminal output.', result?.code === 0);
       return;
     }
+    if (!followupId && /^\/connect(?:\s|$)/i.test(input)) {
+      session.inputHistory.push('/connect');
+      if (Array.isArray(rl.history)) rl.history = rl.history.map(line => /^\/connect(?:\s|$)/i.test(line) ? '/connect' : line);
+      const returnView = _rustTuiActive ? currentRustView : null;
+      directCommandActive = true;
+      try {
+        if (_rustTuiHost) {
+          const host = _rustTuiHost;
+          await new Promise(resolve => { host.child.once('close', resolve); host.close(); });
+        }
+        if (_dockTickTimer) { clearInterval(_dockTickTimer); _dockTickTimer = null; }
+        if (isInputDockMounted()) unmountInputDock();
+        const rest = input.slice('/connect'.length);
+        await runConnectCommand(rest, { rl, onRoute: route => { session.routePreference = route; persistSessionModelState(ctx); } });
+      } finally {
+        directCommandActive = false;
+        if (returnView) await openRustView(returnView);
+        else { restoreNodeDock(); showPrompt(); }
+      }
+      return;
+    }
     printSubmittedInput(input);
 
     // Save to input history
@@ -6557,6 +6584,8 @@ export async function startTerminalRepl() {
         // independently-hardcoded 50.
         gatewayUrl: runtimeMode === 'local' ? gatewayUrl : null,
         gatewayToken: runtimeMode === 'local' ? creds.token : null,
+        routePreference: session.routePreference,
+        keyFromEnv: cliArgs.keyFromEnv,
         sessionId: session.id || localSessionId,
         approvalManager: approval,
         extraToolSchemas: pluginSchemas,
@@ -6589,6 +6618,7 @@ export async function startTerminalRepl() {
         approvalManager: approval,
         pluginRegistry,
         mode: runtimeMode === 'bundled' ? 'bundled' : 'remote',
+        keyFromEnv: cliArgs.keyFromEnv,
       });
     }
     const client = streamClient;
@@ -7277,6 +7307,8 @@ export async function startTerminalRepl() {
           }
         }
         if (session.gatewaySession) {
+          session.gatewaySession.routePreference = session.routePreference;
+          session.gatewaySession.keyFromEnv = cliArgs.keyFromEnv;
           gatewayInterventions = [];
           _turnIterable = createAgentLoop({
             projectPrompt: execContext.project_context?.prompt_block,

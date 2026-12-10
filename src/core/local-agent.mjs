@@ -327,6 +327,8 @@ export class LocalAgent {
         openRouterKey = null,
         gatewayUrl = null,
         gatewayToken = null,
+        routePreference = null,
+        keyFromEnv = null,
         product = 'bahulam',
         sessionId = null,
         executionId = null,
@@ -347,6 +349,8 @@ export class LocalAgent {
         this.openRouterKey = openRouterKey;
         this.gatewayUrl = (gatewayUrl || '').replace(/\/+$/, '');
         this.gatewayToken = gatewayToken;
+        this.routePreference = routePreference;
+        this.keyFromEnv = keyFromEnv;
         this.product = product;
         this.sessionId = sessionId;
         this.executionId = executionId;
@@ -704,6 +708,11 @@ export class LocalAgent {
         };
         if (this.sessionId) headers['X-Bahulam-Session-ID'] = this.sessionId;
         if (this.executionId) headers['X-Bahulam-Execution-ID'] = this.executionId;
+        if (this.routePreference === 'byok') {
+            const { byokHeaders, assertByokTransport } = await import('./byok-transport.mjs');
+            assertByokTransport(`${base}/chat/completions`);
+            Object.assign(headers, byokHeaders('byok', { fromEnv: Boolean(this.keyFromEnv), provider: typeof this.keyFromEnv === 'string' ? this.keyFromEnv : null }));
+        }
 
         const body = {
             model: modelOverride,
@@ -714,11 +723,17 @@ export class LocalAgent {
             tools: tools.length > 0 ? tools.map(toOpenAITool) : undefined,
             stream: false,
         };
-        const resp = await fetchWithRetry(`${base}/chat/completions`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(body),
-        });
+        let resp;
+        try {
+            resp = await fetchWithRetry(`${base}/chat/completions`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+            });
+        } catch (error) {
+            if (headers['X-Bahulam-Byok-Key']) throw new RequestError('Gateway request failed.', { code: 'network_error', retryable: true });
+            throw error;
+        }
         if (!resp.ok) {
             const text = await resp.text().catch(() => '');
             const failure = gatewayFailure(resp.status, text);

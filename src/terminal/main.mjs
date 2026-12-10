@@ -610,6 +610,8 @@ async function main() {
       vision: args.vision,
       agent: args.agent,
       workflow: args.workflow,
+      route: args.route,
+      keyFromEnv: args.keyFromEnv,
     });
     return;
   }
