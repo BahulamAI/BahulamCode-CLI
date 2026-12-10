@@ -6560,6 +6560,27 @@ export async function startTerminalRepl() {
       }
       return;
     }
+    // The Rust renderer owns stdin, so Node's masked /model key prompt cannot
+    // receive input while it is active. Run the interactive model picker in
+    // the default terminal view, then restore the user's Rust view.
+    if (!followupId && _rustTuiActive && /^\/model(?:\s+form)?$/i.test(input)) {
+      const returnView = currentRustView;
+      directCommandActive = true;
+      try {
+        if (_rustTuiHost) {
+          const host = _rustTuiHost;
+          await new Promise(resolve => { host.child.once('close', resolve); host.close(); });
+        }
+        if (_dockTickTimer) { clearInterval(_dockTickTimer); _dockTickTimer = null; }
+        if (isInputDockMounted()) unmountInputDock();
+        await handleCommand(input, ctx);
+      } finally {
+        directCommandActive = false;
+        if (returnView) await openRustView(returnView);
+        else { restoreNodeDock(); showPrompt(); }
+      }
+      return;
+    }
     printSubmittedInput(input);
 
     // Save to input history
