@@ -82,7 +82,29 @@ export async function pickByokProvider({ input = process.stdin, output = process
   } });
 }
 
-export async function applyModelRouteSelection(provider, { input = process.stdin, output = process.stderr, rl = null, home, onRoute = () => {} } = {}) {
+export async function pickSavedKeyAction(provider, { input = process.stdin, output = process.stderr, rl = null } = {}) {
+  const options = ['use', 'replace'];
+  let selected = 0;
+  const render = () => {
+    const title = `${labels[provider]} key is saved`;
+    const line = value => `│ ${value.padEnd(54)} │`;
+    output.write(`\r\x1b[2J\x1b[H╭${'─'.repeat(58)}╮\n`);
+    output.write(`${line(title)}\n`);
+    output.write(`${line('Choose whether to keep it or enter a replacement:')}\n`);
+    output.write(`${line('')}\n`);
+    output.write(`${line(`${selected === 0 ? '❯' : ' '} Use saved key`)}\n`);
+    output.write(`${line(`${selected === 1 ? '❯' : ' '} Replace saved key`)}\n`);
+    output.write(`${line('Enter select · Esc cancel')}\n╰${'─'.repeat(58)}╯\n`);
+  };
+  return collectKeys({ input, output, rl, render, onKey(_char, key) {
+    if (key.name === 'escape' || (key.ctrl && key.name === 'c')) return null;
+    if (['up', 'down', 'tab'].includes(key.name)) { selected = (selected + 1) % options.length; render(); }
+    if (key.name === 'return' || key.name === 'enter') return options[selected];
+    return undefined;
+  } });
+}
+
+export async function applyModelRouteSelection(provider, { input = process.stdin, output = process.stderr, rl = null, home, replaceKey = false, onRoute = () => {} } = {}) {
   if (provider === 'platform') {
     onRoute('platform');
     output.write('Platform route selected. Saved provider keys remain available.\n');
@@ -90,7 +112,7 @@ export async function applyModelRouteSelection(provider, { input = process.stdin
   }
   if (!PROVIDERS.includes(provider)) return false;
   try {
-    if (!readProviderKeys(home)[provider]) {
+    if (!readProviderKeys(home)[provider] || replaceKey) {
       const key = await promptProviderKey(provider, { input, output, rl });
       if (key === null) return false;
       validateProviderKey(provider, key);

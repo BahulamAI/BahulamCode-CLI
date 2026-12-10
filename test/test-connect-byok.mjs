@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from '../src/config/cli-args.mjs';
 import { readProviderKeys, removeProviderKey, selectedProviderKey, selectProvider, setProviderKey, validateProviderKey } from '../src/auth/provider-keys.mjs';
 import { byokHeaders, assertByokTransport, gatewayChatCompletionsUrl } from '../src/core/byok-transport.mjs';
-import { renderModelRoutePicker, renderProviderPicker, runConnectCommand, pickModelRoute, pickByokProvider, applyModelRouteSelection, promptProviderKey } from '../src/ui/connect.mjs';
+import { renderModelRoutePicker, renderProviderPicker, runConnectCommand, pickModelRoute, pickByokProvider, pickSavedKeyAction, applyModelRouteSelection, promptProviderKey } from '../src/ui/connect.mjs';
 import { BahulamStreamClient } from '../src/core/stream-client.mjs';
 import { LocalAgent } from '../src/core/local-agent.mjs';
 
@@ -166,6 +166,30 @@ test('/model can select a provider, add its key masked, and enter BYOK route', a
     assert.equal(readProviderKeys(dir).activeProvider, 'deepseek');
     assert.equal(terminal.text.includes(sample.deepseek), false);
     assert.match(terminal.text, /provider bills model usage/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('/model BYOK lets the user replace a saved provider key', async () => {
+  const dir = home();
+  try {
+    setProviderKey('nvidia', sample.nvidia, dir);
+    const terminal = ui();
+    const choosingAction = pickSavedKeyAction('nvidia', terminal);
+    setTimeout(() => terminal.input.write('\x1b[B\r'), 10);
+    assert.equal(await choosingAction, 'replace');
+
+    let route = null;
+    const replacing = applyModelRouteSelection('nvidia', {
+      ...terminal,
+      home: dir,
+      replaceKey: true,
+      onRoute: value => { route = value; },
+    });
+    setTimeout(() => terminal.input.write('nvapi-replacement-key-654321\r'), 10);
+    assert.equal(await replacing, true);
+    assert.equal(readProviderKeys(dir).nvidia, 'nvapi-replacement-key-654321');
+    assert.equal(route, 'byok');
+    assert.equal(terminal.text.includes('nvapi-replacement-key-654321'), false);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

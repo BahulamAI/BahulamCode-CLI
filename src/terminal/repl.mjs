@@ -66,7 +66,7 @@ import {
 import { persistProjectArtifacts } from '../core/project-artifacts.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { readProviderKeys } from '../auth/provider-keys.mjs';
-import { applyModelRouteSelection, pickByokProvider, pickModelRoute, runConnectCommand } from '../ui/connect.mjs';
+import { applyModelRouteSelection, pickByokProvider, pickModelRoute, pickSavedKeyAction, runConnectCommand } from '../ui/connect.mjs';
 import { byokHeaders } from '../core/byok-transport.mjs';
 import { ApprovalManager } from '../core/approval.mjs';
 import * as telemetry from '../telemetry/index.mjs';
@@ -776,6 +776,7 @@ const MODEL_MEDIA_FORM_ROLES = ['image_analysis', 'image_generation'];
 
 async function chooseModelRoute(ctx) {
   let selected;
+  let replaceKey = false;
   try {
     if (_rustTuiActive) {
       const currentRoute = isByokModelRoute() ? 'byok' : 'platform';
@@ -793,6 +794,14 @@ async function chooseModelRoute(ctx) {
           label: `${provider === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} · ${readProviderKeys()[provider] ? 'key saved' : 'key needed'}`,
         })), 'Models are filtered to the selected provider.')
         : route;
+      if (selected && selected !== 'platform' && readProviderKeys()[selected]) {
+        const action = await rustTuiChoose(`${selected === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} key is saved`, [
+          { value: 'use', label: 'Use saved key' },
+          { value: 'replace', label: 'Replace saved key' },
+        ], 'Choose whether to keep the saved key or enter a replacement.');
+        if (!action) return false;
+        replaceKey = action === 'replace';
+      }
     } else {
       const route = await pickModelRoute({
         rl: ctx?._rl || null,
@@ -801,6 +810,11 @@ async function chooseModelRoute(ctx) {
       selected = route === 'byok'
         ? await pickByokProvider({ rl: ctx?._rl || null })
         : route;
+      if (selected && selected !== 'platform' && readProviderKeys()[selected]) {
+        const action = await pickSavedKeyAction(selected, { rl: ctx?._rl || null });
+        if (!action) return false;
+        replaceKey = action === 'replace';
+      }
     }
   } catch {
     process.stderr.write(`  ${c.yellow('!')} ${c.dim('Could not read the local provider-key status. Check ~/.bahulam permissions.')}\n`);
@@ -809,6 +823,7 @@ async function chooseModelRoute(ctx) {
   if (!selected) return false;
   return applyModelRouteSelection(selected, {
     rl: ctx?._rl || null,
+    replaceKey,
     onRoute: route => {
       session.routePreference = route;
       persistSessionModelState(ctx);
