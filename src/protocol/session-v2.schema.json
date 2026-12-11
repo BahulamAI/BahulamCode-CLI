@@ -1247,6 +1247,12 @@
         "allow_free_text": {
           "type": "boolean"
         },
+        "mask_free_text": {
+          "type": "boolean"
+        },
+        "free_text_label": {
+          "type": "string"
+        },
         "cancelled": {
           "type": "boolean"
         },

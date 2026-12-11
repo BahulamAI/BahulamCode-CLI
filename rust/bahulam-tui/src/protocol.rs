@@ -307,6 +307,10 @@ pub struct InteractionRequestedData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_free_text: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_free_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_text_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancelled: Option<bool>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -184,6 +184,8 @@ export interface CommandCatalogData {
 export interface InteractionRequestedData {
   request_id: string;
   allow_free_text?: boolean;
+  mask_free_text?: boolean;
+  free_text_label?: string;
   cancelled?: boolean;
   title: string;
   message?: string;
