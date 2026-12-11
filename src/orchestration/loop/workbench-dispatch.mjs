@@ -110,16 +110,21 @@ export async function workbenchRepoVerb(argv, io = { out: process.stdout, err: p
     : null;
   if (!handler) {
     try {
-      return await genericCall(module, opts, io);
+      return await genericCall(module, argv, io);
     } catch (error) {
       io.err.write(`workbench repo ${opts.verb} failed: ${error.message}\n`);
       return 1;
     }
   }
   try {
+    // Generic (argv, io) handlers — workbench-repo.mjs handleWorkbenchRepoCommand —
+    // receive the RAW parsed argv array, never the options object, so their
+    // `const args = [...argv]` contract never sees a non-iterable options object
+    // (CODE-repo-dispatch regression). Concrete per-verb handlers (from
+    // workbench-commands.mjs) keep the options-object signature.
     const result = typeof concrete === 'function'
       ? handler(buildHandlerOptions(opts))
-      : await handler(buildHandlerOptions(opts), io);
+      : await handler(argv, io);
     renderRepoResult(opts, result, io);
     return 0;
   } catch (error) {
@@ -128,11 +133,10 @@ export async function workbenchRepoVerb(argv, io = { out: process.stdout, err: p
   }
 }
 
-async function genericCall(module, opts, io) {
+async function genericCall(module, argv, io) {
   const fallback = module.runWorkbenchRepoCommand ?? module.handleWorkbenchRepoCommand;
   if (typeof fallback !== 'function') throw new Error('no workbench repo handler resolved (workbenchRepoAdd|List|Update|Remove or runWorkbenchRepoCommand).');
-  const result = await fallback(buildHandlerOptions(opts), io);
-  renderRepoResult(opts, result, io);
+  await fallback(argv, io);
 }
 
 function renderRepoResult(opts, result, io) {

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-    resolveOpensandboxBuildContext, verifyAndMergeCompose, OPENSANDBOX_BUILD_CONTEXT_ENV,
+    resolveOpensandboxBuildContext, verifyAndMergeCompose, loadCompose, OPENSANDBOX_BUILD_CONTEXT_ENV,
 } from '../../factory/compose.mjs';
 
 function makePinnedCheckout() {
@@ -81,4 +81,27 @@ test('verifyAndMergeCompose injects the pinned context on first merge (dry-run w
 test('verifyAndMergeCompose refuses a pre-existing unpinned relative context (C6)', () => {
     const composeDir = makeComposeDir({ withService: true, context: '../Bahulam-OpenSandbox' });
     assert.throws(() => verifyAndMergeCompose({ composeDir, dryRun: true }), /not a valid checkout|not a git checkout|pinned/);
+});
+
+test('verifyAndMergeCompose tolerates a compose with no top-level `volumes:` section (AC-2)', () => {
+    const { dir, ref } = makePinnedCheckout();
+    const composeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deploy-no-vol-'));
+    const composePath = path.join(composeDir, 'docker-compose.yml');
+    // OpenSandbox POC shape: a `name:` field + services, but NO top-level `volumes:`.
+    fs.writeFileSync(composePath, `name: bahulam-opensandbox
+services:
+  sandbox-server:
+    image: busybox
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+`);
+    const result = verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: { contextPath: dir, ref, source: 'test' } });
+    assert.equal(result.changed, true);
+    assert.deepEqual(result.workstationServices, ['opensandbox']);
+    const written = fs.readFileSync(composePath, 'utf8');
+    assert.ok(written.includes('opensandbox:'));
+    assert.ok(written.includes(`context: "${dir}"`));
+    const doc = loadCompose(composePath);
+    assert.ok(doc.services.opensandbox, 'opensandbox service must be injected');
+    assert.ok(doc.services.opensandbox.profiles.includes('workstation'));
 });

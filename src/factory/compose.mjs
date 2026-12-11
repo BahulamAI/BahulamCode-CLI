@@ -163,12 +163,20 @@ export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null 
     const changed = !hasService;
     let effective = doc;
     if (changed) {
+        // Splice before a top-level `volumes:` section when one exists (base
+        // dashboard compose layout). A compose with NO top-level `volumes:`
+        // (the OpenSandbox POC) is tolerated: the workstation service is
+        // appended at end-of-file as a `services:` child instead of failing
+        // (AC-2 / CODE-init-compose). Volumes are validated only when present.
         const anchor = /^volumes:\s*$/m;
         const m = raw.match(anchor);
-        if (!m || m.index === undefined) {
-            throw new Error('Cannot merge workstation services: no top-level `volumes:` section found in compose.');
+        let out;
+        if (m && m.index !== undefined) {
+            out = raw.slice(0, m.index) + openSandboxServiceText(pinned.contextPath) + raw.slice(m.index);
+        } else {
+            const separator = raw.endsWith('\n') ? '' : '\n';
+            out = raw + separator + openSandboxServiceText(pinned.contextPath);
         }
-        const out = raw.slice(0, m.index) + openSandboxServiceText(pinned.contextPath) + raw.slice(m.index);
         effective = yamlLoad(out);
         if (!dryRun) fs.writeFileSync(composePath, out);
     }
