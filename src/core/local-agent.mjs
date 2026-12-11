@@ -327,6 +327,8 @@ export class LocalAgent {
         openRouterKey = null,
         gatewayUrl = null,
         gatewayToken = null,
+        routePreference = null,
+        keyFromEnv = null,
         product = 'bahulam',
         sessionId = null,
         executionId = null,
@@ -347,6 +349,8 @@ export class LocalAgent {
         this.openRouterKey = openRouterKey;
         this.gatewayUrl = (gatewayUrl || '').replace(/\/+$/, '');
         this.gatewayToken = gatewayToken;
+        this.routePreference = routePreference;
+        this.keyFromEnv = keyFromEnv;
         this.product = product;
         this.sessionId = sessionId;
         this.executionId = executionId;
@@ -657,9 +661,8 @@ export class LocalAgent {
     }
 
     async _callLLM(systemPrompt, messages, tools, modelOverride = this.model) {
-        // Local orchestration still uses the shared Bahulam Gateway for model
-        // access. The gateway resolves identity, credits/BYOK, and provider
-        // routing; this process owns the ReAct/tool loop.
+        // Local orchestration uses the shared Bahulam Gateway when signed in;
+        // this process owns the ReAct/tool loop and the backend-selected route.
         if (this.gatewayUrl && this.gatewayToken) {
             return this._callGateway(systemPrompt, messages, tools, modelOverride);
         }
@@ -694,6 +697,14 @@ export class LocalAgent {
         const base = this.gatewayUrl.endsWith('/v1')
             ? this.gatewayUrl
             : `${this.gatewayUrl}/v1`;
+        const { byokHeaders, assertByokTransport, gatewayChatCompletionsUrl } = await import('./byok-transport.mjs');
+        const routeHeaders = this.routePreference === 'byok'
+            ? byokHeaders('byok', { fromEnv: Boolean(this.keyFromEnv), provider: typeof this.keyFromEnv === 'string' ? this.keyFromEnv : null })
+            : {};
+        const url = gatewayChatCompletionsUrl(base, {
+            route: this.routePreference,
+            provider: routeHeaders['X-Bahulam-Byok-Provider'],
+        });
         const headers = {
             Authorization: `Bearer ${this.gatewayToken}`,
             'Content-Type': 'application/json',
@@ -704,6 +715,10 @@ export class LocalAgent {
         };
         if (this.sessionId) headers['X-Bahulam-Session-ID'] = this.sessionId;
         if (this.executionId) headers['X-Bahulam-Execution-ID'] = this.executionId;
+        if (this.routePreference === 'byok') {
+            assertByokTransport(url);
+            Object.assign(headers, routeHeaders);
+        }
 
         const body = {
             model: modelOverride,
@@ -714,11 +729,17 @@ export class LocalAgent {
             tools: tools.length > 0 ? tools.map(toOpenAITool) : undefined,
             stream: false,
         };
-        const resp = await fetchWithRetry(`${base}/chat/completions`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(body),
-        });
+        let resp;
+        try {
+            resp = await fetchWithRetry(url, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+            });
+        } catch (error) {
+            if (headers['X-Bahulam-Byok-Key']) throw new RequestError('Gateway request failed.', { code: 'network_error', retryable: true });
+            throw error;
+        }
         if (!resp.ok) {
             const text = await resp.text().catch(() => '');
             const failure = gatewayFailure(resp.status, text);

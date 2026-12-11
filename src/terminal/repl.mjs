@@ -25,7 +25,7 @@ import { Writable as _WritableStream } from 'node:stream';
 import { c, progressBar, spinner, inPlace, renderMarkdown, renderDiff, formatElapsed, formatCost, stripAnsi } from './ansi.mjs';
 import { calculateCost, formatCostValue, formatTokens, costToCredits, formatCredits, isSubscriptionIncluded } from '../core/pricing.mjs';
 import { BahulamStreamClient, EVENT_TYPES } from '../core/stream-client.mjs';
-import { LocalAgent, toOpenAIMessage } from '../core/local-agent.mjs';
+import { LocalAgent } from '../core/local-agent.mjs';
 import { collapseMessages } from '../core/context-reduction.mjs';
 import { AgentHistoryTurnBuilder } from '../core/agent-history.mjs';
 import { JsonlWriter } from '../core/jsonl-writer.mjs';
@@ -44,11 +44,6 @@ import { startRelayBridge } from '../daemon/relay-client.mjs';
 import { loadRemoteConfig } from '../commands/remote.mjs';
 import { createToolExecutor } from '../core/tool-executor.mjs';
 import { isSensitiveConfigPath } from '../core/safety.mjs';
-// PRD-091 Phase 3 preview: opt-in gateway loop path. Set
-// BAHULAM_USE_GATEWAY_LOOP=1 to route the REPL's turn through
-// /v1/agent/turn instead of the local bundled runtime. Falls back to
-// the existing local-agent path if the flag is unset.
-import { createAgentLoop, createGatewaySession } from '../core/loop.mjs';
 import { buildWorkScope, promptProjectRoots } from '../core/work-scope.mjs';
 import { CheckpointManager } from '../core/checkpoints.mjs';
 import { HookRunner } from '../config/hook-runner.mjs';
@@ -70,7 +65,9 @@ import {
 } from '../state/verbosity.mjs';
 import { persistProjectArtifacts } from '../core/project-artifacts.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
-import { buildProviderSecrets } from '../core/provider-secrets.mjs';
+import { readProviderKeys } from '../auth/provider-keys.mjs';
+import { applyModelRouteSelection, pickByokProvider, pickModelRoute, pickSavedKeyAction, runConnectCommand } from '../ui/connect.mjs';
+import { byokHeaders } from '../core/byok-transport.mjs';
 import { ApprovalManager } from '../core/approval.mjs';
 import * as telemetry from '../telemetry/index.mjs';
 import { resolveBackendUrl, resolveGatewayUrl } from '../core/backend-url.mjs';
@@ -460,7 +457,7 @@ function sessionModelOverrideEntries() {
 }
 
 function printModelCommandUsage() {
-  process.stderr.write(`  ${c.gray('Usage:')} /model              interactive per-role form\n`);
+  process.stderr.write(`  ${c.gray('Usage:')} /model              choose platform/BYOK route and session models\n`);
   process.stderr.write(`         /model <model>      set coding model directly\n`);
   process.stderr.write(`         /model <role> <model>\n`);
   process.stderr.write(`         /model ${NAMED_MODEL_MODES_LIST.join('|')}\n`);
@@ -642,11 +639,18 @@ async function printModelCatalog(ctx, filterCategory = null) {
   }
   const curated = catalog.filter(m => m?.harness_validated);
   const filter = filterCategory ? String(filterCategory).trim().toLowerCase() : null;
-  const visible = filter
-    ? curated.filter(m => modelMatchesCatalogFilter(m, filter))
+  const byokRoute = isByokModelRoute();
+  const selectedProvider = byokRoute ? readProviderKeys().activeProvider : null;
+  const sourceRows = byokRoute
+    ? catalog.filter(row => String(row.provider || '').toLowerCase() === selectedProvider)
     : curated;
+  const visible = filter
+    ? sourceRows.filter(m => modelMatchesCatalogFilter(m, filter))
+    : sourceRows;
 
-  process.stderr.write(`\n  ${c.bold('Platform catalog')} ${c.dim('(harness-validated, credit-priced)')}\n`);
+  const title = isByokModelRoute() ? 'BYOK models' : 'Platform catalog';
+  const billing = isByokModelRoute() ? 'provider-billed · uses your selected key' : 'harness-validated, credit-priced';
+  process.stderr.write(`\n  ${c.bold(title)} ${c.dim(`(${billing})`)}\n`);
   process.stderr.write(`  ${c.gray('─'.repeat(64))}\n`);
   if (!visible.length) {
     process.stderr.write(`  ${c.dim('(none published yet)')}\n`);
@@ -664,7 +668,7 @@ async function printModelCatalog(ctx, filterCategory = null) {
     printModelCatalogRows(rows);
   }
 
-  const rest = catalog.length - curated.length;
+  const rest = byokRoute ? 0 : catalog.length - curated.length;
   if (rest > 0) {
     process.stderr.write(`  ${c.dim(`+${rest} more models available on the BYOK route (--route byok, own API key)`)}\n`);
   }
@@ -720,7 +724,10 @@ async function printModelStatus(ctx = null) {
   process.stderr.write(`\n  ${c.bold('Models')}\n`);
   process.stderr.write(`  ${c.gray('─'.repeat(44))}\n`);
   process.stderr.write(`  ${c.gray('Active coding')} ${session.model || 'backend default'}\n`);
-  process.stderr.write(`  ${c.gray('Route        ')} ${session.routePreference || (session.isByok ? 'byok' : 'platform')}\n`);
+  const route = session.routePreference || (session.isByok ? 'byok' : 'platform');
+  let activeProvider = null;
+  try { activeProvider = readProviderKeys().activeProvider || null; } catch { /* status never exposes key material */ }
+  process.stderr.write(`  ${c.gray('Route        ')} ${route === 'byok' ? `BYOK${activeProvider ? ` · ${activeProvider}` : ''}` : 'platform · Bahulam credits'}\n`);
   if (session.modelMode) {
     process.stderr.write(`  ${c.gray('Mode         ')} ${session.modelMode}\n`);
   }
@@ -767,7 +774,76 @@ async function printModelStatus(ctx = null) {
 const MODEL_FORM_ROLES = ['reasoning', 'fast', 'explore', 'plan'];
 const MODEL_MEDIA_FORM_ROLES = ['image_analysis', 'image_generation'];
 
+async function chooseModelRoute(ctx) {
+  let selected;
+  let replaceKey = false;
+  let keyValue;
+  try {
+    if (_rustTuiActive) {
+      const currentRoute = isByokModelRoute() ? 'byok' : 'platform';
+      const route = await rustTuiChoose(
+        'Choose model route',
+        [
+          { value: 'platform', label: `Platform · Bahulam credits${currentRoute === 'platform' ? ' · current' : ''}` },
+          { value: 'byok', label: `BYOK · provider billed${currentRoute === 'byok' ? ' · current' : ''}` },
+        ],
+        'Choose the billing route. BYOK uses your provider key and account.',
+      );
+      selected = route === 'byok'
+        ? await rustTuiChoose('Choose BYOK provider', ['nvidia', 'deepseek'].map(provider => ({
+          value: provider,
+          label: `${provider === 'nvidia' ? 'NVIDIA' : 'DeepSeek'} · ${readProviderKeys()[provider] ? 'key saved' : 'key needed'}`,
+        })), 'Models are filtered to the selected provider.')
+        : route;
+      if (selected && selected !== 'platform') {
+        const providerLabel = selected === 'nvidia' ? 'NVIDIA' : 'DeepSeek';
+        if (readProviderKeys()[selected]) {
+          const action = await rustTuiChoose(`${providerLabel} key is saved`, [
+            { value: 'use', label: 'Use saved key' },
+            { value: 'replace', label: 'Replace saved key' },
+          ], 'Choose whether to keep the saved key or enter a replacement.');
+          if (!action) return false;
+          replaceKey = action === 'replace';
+        }
+        if (replaceKey || !readProviderKeys()[selected]) {
+          keyValue = await rustTuiChoose(`Enter ${providerLabel} API key`, [],
+            'Paste the new key. Input is masked and saved locally.',
+            { allowFreeText: true, maskFreeText: true, freeTextLabel: 'Enter key (masked)' });
+          if (!keyValue) return false;
+        }
+      }
+    } else {
+      const route = await pickModelRoute({
+        rl: ctx?._rl || null,
+        currentRoute: isByokModelRoute() ? 'byok' : 'platform',
+      });
+      selected = route === 'byok'
+        ? await pickByokProvider({ rl: ctx?._rl || null })
+        : route;
+      if (selected && selected !== 'platform' && readProviderKeys()[selected]) {
+        const action = await pickSavedKeyAction(selected, { rl: ctx?._rl || null });
+        if (!action) return false;
+        replaceKey = action === 'replace';
+      }
+    }
+  } catch {
+    process.stderr.write(`  ${c.yellow('!')} ${c.dim('Could not read the local provider-key status. Check ~/.bahulam permissions.')}\n`);
+    return false;
+  }
+  if (!selected) return false;
+  return applyModelRouteSelection(selected, {
+    rl: ctx?._rl || null,
+    replaceKey,
+    keyValue,
+    onRoute: route => {
+      session.routePreference = route;
+      persistSessionModelState(ctx);
+    },
+  });
+}
+
 async function openModelForm(ctx) {
+  if (!(await chooseModelRoute(ctx))) return;
   if (_rustTuiActive) {
     const catalog = await fetchModelCatalog(ctx) || [];
     const roles = [...MODEL_FORM_ROLES, ...MODEL_MEDIA_FORM_ROLES];
@@ -778,6 +854,12 @@ async function openModelForm(ctx) {
     let available = catalog.filter(row => row?.id && (['image_analysis', 'image_generation'].includes(role)
       ? modelCategory(row) === 'image' || modelCategory(row) === 'multimodal'
       : ['text', 'chat', 'multimodal'].includes(modelCategory(row))));
+    if (isByokModelRoute()) {
+      const provider = readProviderKeys().activeProvider;
+      available = available.filter(row => String(row.provider || '').toLowerCase() === provider);
+    } else {
+      available = available.filter(row => row.harness_validated);
+    }
     if (role === 'image_generation') available = available.filter(row => isImageGenerationModel(row));
     else if (role === 'image_analysis') available = available.filter(row => !isImageGenerationModel(row));
     const currentOverride = session.modelOverrides?.[role];
@@ -803,9 +885,9 @@ async function openModelForm(ctx) {
       return `${row.id} · ${row.provider || 'unknown'}${badgeStr}`;
     };
     const options = [
-      { value: '__default__', label: 'Backend default' },
+      ...(!isByokModelRoute() ? [{ value: '__default__', label: 'Platform backend default' }] : []),
       ...sorted.map(row => ({ value: row.id, label: rustTuiModelLabel(row) })),
-      ...(currentOverride && !available.some(row => row.id === currentOverride)
+      ...(!isByokModelRoute() && currentOverride && !available.some(row => row.id === currentOverride)
         ? [{ value: currentOverride, label: `${currentOverride} · current custom override` }]
         : []),
     ];
@@ -835,7 +917,17 @@ async function openModelForm(ctx) {
     current: (session.modelOverrides || {})[role] || null,
     defaultLabel: defaultsByRole[role] || null,
   }));
-  const catalog = await fetchModelCatalog(ctx);
+  const rawCatalog = await fetchModelCatalog(ctx);
+  const activeProvider = isByokModelRoute() ? readProviderKeys().activeProvider : null;
+  const catalog = rawCatalog?.filter(row => isByokModelRoute()
+    ? String(row.provider || '').toLowerCase() === activeProvider
+    : Boolean(row.harness_validated));
+  if (isByokModelRoute()) {
+    const availableIds = new Set((catalog || []).map(row => row.id));
+    for (const role of roles) {
+      if (role.current && !availableIds.has(role.current)) role.current = null;
+    }
+  }
   // No curated catalog (backend down, empty table, …): fall back to the
   // distinct models the backend already reported for this session so the
   // form is still navigable instead of a dead single-option row.
@@ -848,6 +940,9 @@ async function openModelForm(ctx) {
     roles,
     catalog: catalog || [],
     byok: isByokModelRoute(),
+    routeLabel: isByokModelRoute()
+      ? `BYOK${readProviderKeys().activeProvider ? ` · ${readProviderKeys().activeProvider}` : ''} · provider billed`
+      : 'Platform · Bahulam credits',
     fallbackIds,
     unavailableNote: catalog ? null : (_modelCatalogError || 'backend unreachable'),
   });
@@ -3551,11 +3646,6 @@ async function prepareDirectAgentRunContext(ctx, instruction = '') {
     profileModels: { reasoning: session.model },
   });
   applyModelSelection(execContext, modelSelection);
-  const providerSecrets = buildProviderSecrets(ctx?.auth?.loadCredentials?.());
-  if (Object.keys(providerSecrets).length) {
-    execContext.provider_secrets = providerSecrets;
-    execContext.model_route = 'byok';
-  }
   return execContext;
 }
 
@@ -3575,8 +3665,10 @@ function makeDispatchContext(ctx) {
     modelTransport: ctx.runtimeMode === 'local' ? 'gateway' : 'direct',
     gatewayUrl: ctx.runtimeMode === 'local' ? ctx.gatewayUrl : null,
     gatewayToken: ctx.runtimeMode === 'local' ? creds.token : null,
+    routePreference: session.routePreference,
+    keyFromEnv: ctx.keyFromEnv,
     sessionId: session.id || ctx.localSessionId,
-    defaultModel: session.model || cliArgs.model || null,
+    defaultModel: session.model || ctx.cliArgs?.model || null,
     cwd: safeCwd(),
   };
 }
@@ -3908,6 +4000,10 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
       } catch (err) {
         process.stderr.write(`${c.red('✗ Login failed: ' + err.message)}\n`);
       }
+      return;
+
+    case '/connect':
+      await runConnectCommand(rest, { rl: ctx._rl, onRoute: route => { session.routePreference = route; persistSessionModelState(ctx); } });
       return;
 
     case '/whoami': {
@@ -4835,6 +4931,8 @@ export async function startTerminalRepl() {
   safeCwd(); // prime the cache in repl-utils.mjs for later recovery
 
   const cliArgs = parseArgs(process.argv.slice(2));
+  if (cliArgs.keyFromEnv && cliArgs.route !== 'byok') throw new Error('--key-from-env requires --route byok.');
+  if (cliArgs.keyFromEnv) byokHeaders('byok', { fromEnv: true, provider: typeof cliArgs.keyFromEnv === 'string' ? cliArgs.keyFromEnv : null });
   const runtimeMode = cliArgs.runtimeMode || 'remote';
   const gatewayUrl = resolveGatewayUrl();
   const localSessionId = `local_${Date.now()}_${Math.random().toString(16).slice(2, 10)}`;
@@ -4937,6 +5035,8 @@ export async function startTerminalRepl() {
     runtimeMode,
     gatewayUrl,
     localSessionId,
+    keyFromEnv: cliArgs.keyFromEnv,
+    cliArgs,
   };
   ctx.refreshAuth = createSessionAuthSync({ auth, session });
   const rustPreviewedAttachments = new Set();
@@ -6450,6 +6550,27 @@ export async function startTerminalRepl() {
       if (returnView) emitRustCommandResult('! command', result?.code === 0 ? 'Direct command finished.' : 'Direct command ended; check the terminal output.', result?.code === 0);
       return;
     }
+    if (!followupId && /^\/connect(?:\s|$)/i.test(input)) {
+      session.inputHistory.push('/connect');
+      if (Array.isArray(rl.history)) rl.history = rl.history.map(line => /^\/connect(?:\s|$)/i.test(line) ? '/connect' : line);
+      const returnView = _rustTuiActive ? currentRustView : null;
+      directCommandActive = true;
+      try {
+        if (_rustTuiHost) {
+          const host = _rustTuiHost;
+          await new Promise(resolve => { host.child.once('close', resolve); host.close(); });
+        }
+        if (_dockTickTimer) { clearInterval(_dockTickTimer); _dockTickTimer = null; }
+        if (isInputDockMounted()) unmountInputDock();
+        const rest = input.slice('/connect'.length);
+        await runConnectCommand(rest, { rl, onRoute: route => { session.routePreference = route; persistSessionModelState(ctx); } });
+      } finally {
+        directCommandActive = false;
+        if (returnView) await openRustView(returnView);
+        else { restoreNodeDock(); showPrompt(); }
+      }
+      return;
+    }
     printSubmittedInput(input);
 
     // Save to input history
@@ -6557,6 +6678,8 @@ export async function startTerminalRepl() {
         // independently-hardcoded 50.
         gatewayUrl: runtimeMode === 'local' ? gatewayUrl : null,
         gatewayToken: runtimeMode === 'local' ? creds.token : null,
+        routePreference: session.routePreference,
+        keyFromEnv: cliArgs.keyFromEnv,
         sessionId: session.id || localSessionId,
         approvalManager: approval,
         extraToolSchemas: pluginSchemas,
@@ -6589,6 +6712,7 @@ export async function startTerminalRepl() {
         approvalManager: approval,
         pluginRegistry,
         mode: runtimeMode === 'bundled' ? 'bundled' : 'remote',
+        keyFromEnv: cliArgs.keyFromEnv,
       });
     }
     const client = streamClient;
@@ -6739,16 +6863,13 @@ export async function startTerminalRepl() {
     let turnCompleted = false;
     let turnCancelled = false;
     let turnFailed = false;
-    let gatewayInterventions;
     const followups = new TurnFollowups({
       persist: async (item, options) => {
         await jsonlWriter.persistFollowup(item, options);
         if (options?.initial) session.history.push({ role: 'user', content: item.instruction, interventionId: item.id });
       },
       send: (instruction, options) => {
-        if (!gatewayInterventions) return client.sendIntervention(instruction, options);
-        gatewayInterventions.push({ instruction, id: options.idempotencyKey });
-        return { status: 'accepted' };
+        return client.sendIntervention(instruction, options);
       },
       onDelivered: item => {
         agentTurnHistory.addUserMessage(item.instruction);
@@ -7253,44 +7374,7 @@ export async function startTerminalRepl() {
         }
       }
 
-      // PRD-091 Phase 3 preview: BAHULAM_USE_GATEWAY_LOOP=1 routes the
-      // turn through the gateway's /v1/agent/turn (thin CLI loop) instead
-      // of the local bundled runtime. Session is bootstrapped lazily on
-      // first turn and reused across the REPL. Falls through to the
-      // existing local-agent path when the flag is unset (default today).
-      const _useGatewayLoop = runtimeMode === 'remote' && process.env.BAHULAM_USE_GATEWAY_LOOP === '1';
-      let _turnIterable;
-      if (_useGatewayLoop) {
-        if (!session.gatewaySession) {
-          try {
-            session.gatewaySession = await createGatewaySession({
-              workspace: process.env.BAHULAM_WORKSPACE || 'kepler-code',
-              model: process.env.BAHULAM_MODEL || undefined,
-            });
-            process.stderr.write(
-              `  ${c.dim(`[gateway] session ${session.gatewaySession.session_id.slice(0, 20)}… ${session.gatewaySession.tool_schemas.length} tools, model=${session.gatewaySession.model}`)}\n`,
-            );
-          } catch (err) {
-            process.stderr.write(`  ${c.warn(`[gateway] session create failed: ${err.message}`)}\n`);
-            process.stderr.write(`  ${c.dim('falling back to local-agent path')}\n`);
-            session.gatewaySession = null;  // don't retry every turn
-          }
-        }
-        if (session.gatewaySession) {
-          gatewayInterventions = [];
-          _turnIterable = createAgentLoop({
-            projectPrompt: execContext.project_context?.prompt_block,
-            interventions: gatewayInterventions,
-            session: session.gatewaySession,
-            messages: session.agentHistory.flatMap(toOpenAIMessage),
-            toolExecutor,
-          });
-        }
-      }
-      if (!_turnIterable) {
-        _turnIterable = client.execute(input, execContext, session.agentHistory);
-      }
-      for await (const event of _turnIterable) {
+      for await (const event of client.execute(input, execContext, session.agentHistory)) {
         jsonlWriter.writeBahulamEvent(event);
         await followups.observe(event);
         if (event.type === 'complete') turnCompleted = true;

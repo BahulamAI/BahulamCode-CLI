@@ -120,6 +120,8 @@ pub fn picker(links: Vec<LinkTarget>) -> Interaction {
             .collect(),
         selected: 0,
         allow_free_text: false,
+        mask_free_text: false,
+        free_text_label: "Other — type your own answer".into(),
         editing: false,
         free_text: String::new(),
     }

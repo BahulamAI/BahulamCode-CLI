@@ -1987,7 +1987,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             if let Ok(mut state) = model.lock() {
                                 state.interaction=Some(bahulam_tui::model::Interaction {
                                     request_id:"local-copy".into(),title:"Copy conversation content".into(),message:"Choose a response, code block, command, diff, or transcript.".into(),
-                                    options:copy_menu::options(&state,focused_card),selected:0,allow_free_text:false,editing:false,free_text:String::new(),
+                                    options:copy_menu::options(&state,focused_card),selected:0,allow_free_text:false,mask_free_text:false,free_text_label:"Other — type your own answer".into(),editing:false,free_text:String::new(),
                                 });
                             }
                         } else if let Some(selection) = prompt.trim().strip_prefix("/copy ") {

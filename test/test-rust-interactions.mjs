@@ -55,3 +55,17 @@ test('failed sends release the waiter and do not leave a timeout',async()=>{
   assert.equal(await bridge.choose('one',options),null);bridge.close();
  }
 });
+test('masked free-text interactions retain the key privately and label the prompt',async()=>{
+ const {frames,bridge}=fixture();
+ try {
+  const pending=bridge.choose('Enter NVIDIA API key',[], 'Paste the new key.', {
+   allowFreeText:true,maskFreeText:true,freeTextLabel:'Enter key (masked)',
+  });
+  await tick();
+  assert.equal(frames[0].data.allow_free_text,true);
+  assert.equal(frames[0].data.mask_free_text,true);
+  assert.equal(frames[0].data.free_text_label,'Enter key (masked)');
+  assert.equal(bridge.answer({request_id:frames[0].data.request_id,value:'nvapi-secret-test-value'}),true);
+  assert.equal(await pending,'nvapi-secret-test-value');
+ } finally {bridge.close();}
+});
