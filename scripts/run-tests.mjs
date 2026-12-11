@@ -148,7 +148,6 @@ const UNIT_TESTS = [
     'test/test-usage-normalization.mjs',
     'test/test-checkpoints.mjs',
     'test/test-windows-slug.mjs',
-    'test/test-connect-byok.mjs',
 ];
 
 // ── Integration tests ────────────────────────────────────────────────────────

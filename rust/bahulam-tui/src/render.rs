@@ -81,8 +81,6 @@ fn model_label_text(model: &Model) -> String {
     }
     if model.model_route.eq_ignore_ascii_case("byok") {
         label.push_str(" · BYOK");
-    } else {
-        label.push_str(" · Platform");
     }
     label
 }
@@ -1686,21 +1684,17 @@ pub fn draw_with_view(
         let popup = centered_rect(width, height, area);
         frame.render_widget(ratatui::widgets::Clear, popup);
         if interaction.editing {
-            let visible_input = if interaction.mask_free_text {
-                "•".repeat(interaction.free_text.chars().count())
-            } else {
-                interaction.free_text.clone()
-            };
-            let layout = PromptLayout::new(&visible_input, width.saturating_sub(2) as usize);
+            let layout =
+                PromptLayout::new(&interaction.free_text, width.saturating_sub(2) as usize);
             let available = height.saturating_sub(3 + lines.len() as u16).max(1) as usize;
             let skip = layout.lines.len().saturating_sub(available);
-            let (row, col) = layout.cursor(visible_input.len());
+            let (row, col) = layout.cursor(interaction.free_text.len());
             let text_y = popup.y.saturating_add(1 + lines.len() as u16);
             lines.extend(layout.lines.iter().skip(skip).map(|line| {
                 Line::styled(line.clone(), Style::default().fg(p.text).bg(p.input_bg))
             }));
             lines.push(Line::styled(
-                if interaction.mask_free_text { "Enter save · Esc back" } else { "Enter answer · Esc back" },
+                "Enter answer · Esc back",
                 Style::default().fg(p.muted),
             ));
             frame.render_widget(
@@ -1708,7 +1702,7 @@ pub fn draw_with_view(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_style(Style::default().fg(p.info))
-                        .title(if interaction.mask_free_text { " API key (masked) " } else { " Your answer " }),
+                        .title(" Your answer "),
                 ),
                 popup,
             );

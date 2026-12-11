@@ -133,7 +133,7 @@ try {
         cwd: project, stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, HOME: home, USERPROFILE: home, BAHULAM_HOME: home,
           BAHULAM_TUI: view === 'node' ? 'node' : 'rust', BAHULAM_TUI_BINARY: binary, BAHULAM_TUI_MODE: view, B0_TOKEN: 'fixture-only', KEPLER_TOKEN: '',
-          BAHULAM_RUNTIME_MODE: 'remote', BAHULAM_NO_PREFLIGHT: '1',
+          BAHULAM_RUNTIME_MODE: 'remote', BAHULAM_USE_GATEWAY_LOOP: '0', BAHULAM_NO_PREFLIGHT: '1',
           BAHULAM_MODEL_CATALOG_OFFLINE: '1', BAHULAM_SKIP_UPGRADE_CHECK: 'true', BAHULAM_SKIP_AUTO_REGISTER: 'true',
           BAHULAM_AUTO_ATTACH: '0', BAHULAM_DISABLE_TELEMETRY: '1', BAHULAM_PLAIN: '0',
           BAHULAM_FIXED_INPUT: '1', NO_COLOR: '1', TERM: 'xterm-256color',

@@ -67,8 +67,6 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     openRouterKey: useGateway ? null : openRouterKey,
     gatewayUrl: useGateway ? ctx.gatewayUrl : null,
     gatewayToken: useGateway ? ctx.gatewayToken : null,
-    routePreference: ctx.routePreference || null,
-    keyFromEnv: ctx.keyFromEnv || null,
     sessionId: ctx.sessionId || null,
     model,
     toolExecutor: scopedExecutor,

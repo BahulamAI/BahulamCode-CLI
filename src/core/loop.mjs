@@ -1,13 +1,13 @@
 /**
- * Thin Agent Loop — bootstraps a gateway session, then iterates turns
- * against the OpenAI-compatible chat completions endpoint.
+ * Thin Agent Loop — iterates turns against /v1/agent/* gateway endpoints.
  *
- * The CLI owns iteration, prompt assembly, and tool dispatch. The gateway
- * handles each model call and returns an OpenAI-compatible response.
+ * PRD-091 §6.2-6.3: CLI owns iteration. Gateway owns LLM calls,
+ * prompt assembly, memory management, and sub-agent orchestration.
  *
- * This optional loop replaces local-agent.mjs's LLM calls with requests
- * to the gateway. The gateway session is created once; each turn uses
- * /v1/chat/completions or the selected provider-specific BYOK endpoint.
+ * This loop replaces local-agent.mjs's direct LLM calls with a
+ * POST /v1/agent/turn to the gateway. Everything else — tool dispatch,
+ * message accumulation, event shapes — matches the existing patterns
+ * the REPL already consumes.
  *
  * Usage (replacing client.execute()):
  *   const { createAgentLoop } = await import('../core/loop.mjs');
@@ -15,7 +15,7 @@
  *     sessionId: 'sess_...',
  *     messages: session.agentHistory,
  *     toolExecutor: executor,
- *     gatewayFetch: (body) => fetch(`${GATEWAY_URL}/v1/chat/completions`, { ... }),
+ *     gatewayFetch: (body) => fetch(`${GATEWAY_URL}/v1/agent/turn`, { ... }),
  *   })) {
  *     // same event types as client.execute() / LocalAgent.execute()
  *   }
@@ -49,8 +49,9 @@ function _gatewayUrl() {
 }
 
 /**
- * Create a gateway session once per REPL session. The returned prompt,
- * tool schemas, and model seed subsequent chat completion requests.
+ * Create a session on the gateway. Returns the session config the loop
+ * uses on every subsequent /v1/agent/turn (server-owned prompt +
+ * tool_schemas + model). Called ONCE per REPL session before iterating.
  */
 export async function createGatewaySession({
     workspace = 'kepler-code',
@@ -82,9 +83,12 @@ export async function createGatewaySession({
 }
 
 /**
- * Execute one turn against the standard OpenAI-shape gateway endpoint.
- * Platform and provider-specific BYOK URLs are selected from the session
- * route before forwarding. Session config comes from createGatewaySession().
+ * Execute one turn against /v1/chat/completions (the standard OpenAI-shape
+ * gateway endpoint). This reuses the existing metering, entitlement, and
+ * provider translation the gateway already does for BYOK — we don't need
+ * a new /v1/agent/turn endpoint. Session config (prompt + tools + model)
+ * comes from createGatewaySession() once, then every turn just posts
+ * standard OpenAI messages + tools + model.
  *
  * The `session` param carries { prompt, tool_schemas, model } from
  * createGatewaySession. We inject them into the request server prefers
@@ -96,6 +100,10 @@ async function _callGateway({ session, messages }) {
     const token = _readCliToken();
     if (!token) throw new Error('Missing gateway token (BAHULAM_API_KEY / bahulam login).');
     const base = _gatewayUrl();
+    // Support both `<host>` and `<host>/v1` in BAHULAM_GATEWAY_URL.
+    const url = base.endsWith('/v1')
+        ? `${base}/chat/completions`
+        : `${base}/v1/chat/completions`;
 
     // Strip Bahulam-specific metadata from tool schemas before sending
     // — server also strips defensively, but keep the wire clean.
@@ -114,18 +122,7 @@ async function _callGateway({ session, messages }) {
     };
 
     const t0 = performance.now();
-    const { byokHeaders, assertByokTransport, gatewayChatCompletionsUrl } = await import('./byok-transport.mjs');
-    const routeHeaders = byokHeaders(session.routePreference, {
-        fromEnv: Boolean(session.keyFromEnv),
-        provider: typeof session.keyFromEnv === 'string' ? session.keyFromEnv : null,
-    });
-    const url = gatewayChatCompletionsUrl(base, {
-        route: session.routePreference,
-        provider: routeHeaders['X-Bahulam-Byok-Provider'],
-    });
-    if (session.routePreference === 'byok') assertByokTransport(url);
-    let res;
-    try { res = await fetch(url, {
+    const res = await fetch(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -134,17 +131,14 @@ async function _callGateway({ session, messages }) {
             'X-Bahulam-Op-Class': 'coding',
             'X-Bahulam-User-Id': process.env.BAHULAM_USER_ID || 'cli-user',
             'X-Bahulam-Tier': process.env.BAHULAM_TIER || 'free',
-            ...routeHeaders,
         },
         body: JSON.stringify(body),
-    }); } catch (error) {
-        if (session.routePreference === 'byok') throw new Error('Gateway request failed.');
-        throw error;
-    }
+    });
     const roundTripMs = performance.now() - t0;
 
     if (!res.ok) {
-        throw new Error(`chat/completions failed (HTTP ${res.status}).`);
+        const text = await res.text();
+        throw new Error(`chat/completions failed (HTTP ${res.status}): ${text.slice(0, 400)}`);
     }
     const data = await res.json();
     const choice = (data.choices || [{}])[0];
@@ -164,8 +158,8 @@ async function _callGateway({ session, messages }) {
  * content-block conversion, no /v1/agent/turn endpoint needed.
  *
  * @param {Object} opts
- * @param {Object} opts.session           - From createGatewaySession(),
- *                                          plus the selected route and key source.
+ * @param {Object} opts.session           - From createGatewaySession()
+ *                                          { session_id, prompt, tool_schemas, model, ... }
  * @param {Array}  opts.messages          - Conversation history (mutated across turns).
  *                                          Caller seeds with [{role:'user', content:input}].
  * @param {Object} opts.toolExecutor      - From createToolExecutor() — .execute(name, input)
