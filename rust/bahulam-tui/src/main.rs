@@ -1675,7 +1675,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     // Live mode: Esc interrupts the running turn; it never
                     // tears down the screen. Ctrl+C twice exits the CLI.
-                    KeyCode::Esc => break,
+                    // Idle Esc is a no-op (keeps the Rust TUI focused).
+                    KeyCode::Esc => {}
                     KeyCode::Tab
                         if stdio
                             && focus_panel == 0
