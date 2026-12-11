@@ -1,14 +1,11 @@
+// Semantic palette: green = success/healthy/✓, red = error/failed/✗,
+// dim white = neutral text (labels, timestamps, body). Rainbow accents
+// (cyan/magenta/yellow) were removed from the product surface.
 const CODES = {
   brightGreen: "92",
-  brightCyan: "96",
-  brightYellow: "93",
-  brightMagenta: "95",
   brightRed: "91",
-  dimWhite: "2;37",
-  yellow: "33",
   red: "31",
-  cyanReverse: "46;30",
-  magentaReverse: "45;30",
+  dimWhite: "2;37",
   bold: "1",
 };
 

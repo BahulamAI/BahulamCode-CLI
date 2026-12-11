@@ -81,7 +81,7 @@ async function acquireTask(opts, io) {
 
 export const RUN_HELP_TEXT = `Usage: bahulam run [--task <task>] [<task>]
        echo "<task>" | bahulam run
-Run the A2A demo-local execution loop (S1-S9) and render the flow.
+Run the A2A execution loop (S1-S9) and render the flow.
 
 Options:
   --project <dir>     Project root for registry/worker port (default: cwd)

@@ -67,7 +67,7 @@ export function renderV5(store, opts = {}) {
   const callEvents = [...store.calls.values()].filter((c) => (c.start?.agent_slug ?? c.result?.agent_slug) === slug);
   for (const msg of own) {
     const dir = msg.request.from_agent === slug ? "IN " : "OUT";
-    const color = msg.request.from_agent === slug ? "brightCyan" : "brightGreen";
+    const color = "dimWhite";
     lines.push(`  ${dir} ${paint(color, ">", ansi)} msg ${midTrunc(msg.id, 8)} ${midTrunc(msg.request.from_agent ?? "", 10)} -> ${midTrunc(msg.request.to_agent ?? "", 10)}`);
   }
   for (const call of callEvents) {

@@ -1,15 +1,15 @@
 export const STATUS = {
   pass: { glyph: "\u2713", label: "PASS", badge: "[PASS]", color: "brightGreen" },
-  running: { glyph: "\u280b", label: "RUN", badge: "[RUN]", color: "brightCyan" },
-  dep: { glyph: "\u27f3", label: "DEP", badge: "[DEP]", color: "brightYellow" },
-  oom: { glyph: "\u25b2", label: "OOM", badge: "[OOM]", color: "brightMagenta" },
+  running: { glyph: "\u280b", label: "RUN", badge: "[RUN]", color: "dimWhite" },
+  dep: { glyph: "\u27f3", label: "DEP", badge: "[DEP]", color: "dimWhite" },
+  oom: { glyph: "\u25b2", label: "OOM", badge: "[OOM]", color: "dimWhite" },
   fail: { glyph: "\u2717", label: "FAIL", badge: "[FAIL]", color: "brightRed" },
   wait: { glyph: "\u00b7", label: "WAIT", badge: "[WAIT]", color: "dimWhite" },
-  unsupported: { glyph: "\u2298", label: "UNSP", badge: "[UNSP]", color: "yellow" },
-  busy: { glyph: "\u25cf", label: "BUSY", badge: "[BUSY]", color: "brightCyan" },
-  inuse: { glyph: "\u25cf", label: "INUSE", badge: "[INUSE]", color: "brightCyan" },
+  unsupported: { glyph: "\u2298", label: "UNSP", badge: "[UNSP]", color: "dimWhite" },
+  busy: { glyph: "\u25cf", label: "BUSY", badge: "[BUSY]", color: "dimWhite" },
+  inuse: { glyph: "\u25cf", label: "INUSE", badge: "[INUSE]", color: "dimWhite" },
   destroyed: { glyph: "x", label: "GONE", badge: "[GONE]", color: "dimWhite" },
-  creating: { glyph: ".", label: "MK", badge: "[MK]", color: "brightCyan" },
+  creating: { glyph: ".", label: "MK", badge: "[MK]", color: "dimWhite" },
 };
 
 export const LOCAL_BADGE = "[LOCAL \u00b7 IN-MEM]";

@@ -474,7 +474,7 @@ async function main() {
     bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
     bahulam workbench repo add|list|update|remove  Manage Workbench registry rows (root-kind, access)
     bahulam workbench status       Probe spawned Workbench agents (B.health_last_verified)
-    bahulam run "<task>"           Run the demo-local A2A execution loop (S1-S9)
+    bahulam run "<task>"           Run the A2A execution loop (S1-S9)
     bahulam run --task "<task>"    Same, via flag (TTY: task typed Enter-sends; non-TTY: stdin)
     bahulam replay <transcript>    Re-render a recorded run (identical event sequence)
     bahulam serve --agent <slug> -p N   Run a Bahulam agent as an A2A server (use --local for local Gateway login)
