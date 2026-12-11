@@ -44,14 +44,17 @@ export function createSessionAuthSync({ auth, session, fetchProfile = fetchUserP
   };
 }
 
-export async function fetchUserProfile(auth, { timeoutMs = 2500, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchUserProfile(auth, {
+  timeoutMs = process.env.TARANG_ENV === 'local' ? 15000 : 2500,
+  fetchImpl = globalThis.fetch,
+} = {}) {
   const creds = auth.loadCredentials();
   if (!creds.token || !creds.backendUrl) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(creds.backendUrl + '/api/user/me', {
-      headers: { Authorization: 'Bearer ' + creds.token }, signal: controller.signal,
+      headers: { Authorization: 'Bearer ' + creds.token, 'X-Product': 'bahulam' }, signal: controller.signal,
     });
     return response.ok ? await response.json() : null;
   } catch { return null; }
