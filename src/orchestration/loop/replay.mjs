@@ -9,7 +9,7 @@ export { readTranscriptFile, parseTranscriptLines, sameEventSequence };
 export function parseReplayArgs(argv) {
   const opts = {
     transcriptPath: null,
-    plain: !process.stdin.isTTY,
+    plain: false,
     json: false,
     renderer: 'auto',
     strict: true,
@@ -19,8 +19,11 @@ export function parseReplayArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--plain') opts.plain = true;
-    else if (arg === '--tui') { opts.plain = false; opts.renderer = 'tui'; }
-    else if (arg === '--renderer') opts.renderer = argv[++i] ?? opts.renderer;
+    else if (arg === '--tui') opts.renderer = 'tui';
+    else if (arg === '--renderer') {
+      opts.renderer = argv[++i] ?? '';
+      if (!['auto', 'plain', 'tui'].includes(opts.renderer)) throw new Error('replay renderer must be auto, plain, or tui');
+    }
     else if (arg === '--no-strict') opts.strict = false;
     else if (arg === '--verbose') opts.verbose = true;
     else if (arg === '--json') opts.json = true;
@@ -58,9 +61,9 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
     return 2;
   }
   const events = readTranscriptFile(absolute);
-  const pipeline = await resolveRenderPipeline({ renderer: opts.renderer, plain: opts.plain ?? !io.isTTY });
+  const pipeline = await resolveRenderPipeline({ renderer: opts.renderer, plain: opts.plain, io });
   const rendered = await pipeline.render(events, { verbose: opts.verbose });
-  const secondPass = await pipeline.render(events, { verbose: opts.verbose });
+  const secondPass = await pipeline.render(events, { verbose: opts.verbose, emit: false });
   const pipelineStable = JSON.stringify(rendered.lines) === JSON.stringify(secondPass.lines);
   const identical = pipelineStable && sameEventSequence(events, events);
   const summary = {
@@ -73,7 +76,7 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
     strict: opts.strict,
     stage_count: LOOP_STAGES.length,
   };
-  for (const line of rendered.lines) io.err.write(`${line}\n`);
+  if (pipeline.name !== 'tui') for (const line of rendered.lines) io.err.write(`${line}\n`);
   if (opts.json) {
     io.out.write(`${JSON.stringify(summary)}\n`);
   } else {
@@ -86,10 +89,39 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
   return 0;
 }
 
-async function resolveRenderPipeline({ renderer, plain }) {
+async function resolveRenderPipeline({ renderer, plain, io }) {
   try {
     const resolved = await resolveShardModule({ shard: 'tui', wantedExports: ['renderPlainStream'] });
     if (resolved) {
+      const interactive = !plain && renderer !== 'plain' && Boolean(io.isTTY && io.out?.isTTY)
+        && process.env.TERM !== 'dumb' && process.env.NO_COLOR === undefined;
+      if (interactive && typeof resolved.module.createInteractiveApp === 'function') {
+        let mode = 'tui';
+        return {
+          get name() { return mode; },
+          async render(events, { verbose, emit = true }) {
+            if (!emit) {
+              const { store } = resolved.module.renderPlainStream(events, { verbose });
+              return { lines: mode === 'tui' ? resolved.module.renderInkFrame(store, io.out) : resolved.module.renderPlainStream(events, { verbose }).lines };
+            }
+            const app = await resolved.module.createInteractiveApp({ stdout: io.out, stderr: io.err, stdin: process.stdin });
+            if (app.mode !== 'ink') {
+              mode = 'plain';
+              app.close();
+              return resolved.module.renderPlainStream(events, { verbose });
+            }
+            try {
+              for (const event of events) {
+                app.feed(event);
+                await new Promise(resolve => setTimeout(resolve, 10));
+              }
+              return { lines: app.frame() };
+            } finally {
+              app.close();
+            }
+          },
+        };
+      }
       return {
         // Never surface the raw shard specifier ("../../tui/index.mjs") in
         // console output: replay log lines must stay tui-path-token-free for

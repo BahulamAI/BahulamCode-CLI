@@ -10,7 +10,6 @@ import { createEventHub, resolveShardModule } from './adapters.mjs';
 import { makeEmissionLayer } from './emit-layer.mjs';
 import { wireProcessSignals } from './graceful-exit.mjs';
 import { contract } from './contract-fallback.mjs';
-import { paint } from '../../ui/palette.mjs';
 
 export function parseRunArgs(argv) {
   const opts = {
@@ -107,6 +106,7 @@ export async function runLoopVerb(argv, io = defaultIo()) {
   try {
     const acquired = await acquireTask(opts, io);
     io.err.write(`${isoNow()} run start source=${acquired.source}\n`);
+    if (wantsInteractiveTui(opts, io)) await system.tui.attach();
     const result = await coordinator.run({
       task: acquired.task,
       source: acquired.source,
@@ -114,22 +114,29 @@ export async function runLoopVerb(argv, io = defaultIo()) {
       agentSlug: opts.agentSlug,
     });
     wired.cleanup();
-    renderFinal(result, opts, io, system);
+    await renderFinal(result, opts, io, system);
     return exitCodeFor(result.terminal_reason);
   } catch (error) {
     wired.cleanup();
     const result = await coordinator.finalize('infra_error', { exit_code: null }).catch(() => null);
-    io.err.write(paint.state.danger('✗ run failed: ' + error.message) + '\n');
-    if (result) renderFinal(result, opts, io, system);
+    io.err.write('✗ run failed: ' + error.message + '\n');
+    if (result) await renderFinal(result, opts, io, system);
     return 1;
+  } finally {
+    system.tui.detach();
   }
+}
+
+export function wantsInteractiveTui(opts, io) {
+  return Boolean(io.isTTY && io.out?.isTTY) && !opts.plain && !opts.emitContractStdout
+    && !opts.json && process.env.TERM !== 'dumb' && process.env.NO_COLOR === undefined;
 }
 
 async function makeSystem({ projectRoot, opts, io }) {
   const logger = {
     debug: (...args) => io.err.write(`[debug] ${args.join(' ')}\n`),
     info: (...args) => io.err.write(`[info] ${args.join(' ')}\n`),
-    warn: (...args) => io.err.write(paint.state.warn('[warn] ' + args.join(' ')) + '\n'),
+    warn: (...args) => io.err.write('[warn] ' + args.join(' ') + '\n'),
   };
   const teardown = createTeardownManager({ logger });
   const workerPort = computeWorkerPort(projectRoot);
@@ -287,7 +294,7 @@ async function makeSystem({ projectRoot, opts, io }) {
       cliDeadlineMs: DEFAULTS.cliDeadlineMs,
     },
   });
-  return { coordinator, teardown, io, opts, logger, state };
+  return { coordinator, teardown, io, opts, logger, state, tui: tuiAdapter };
 }
 
 async function resolveCanonicalModules() {
@@ -521,6 +528,7 @@ function makeTuiAdapter({ state, hub, opts, io, logger }) {
         const app = await resolved.module.createInteractiveApp({
           stdout: io.out,
           stderr: io.err,
+          stdin: process.stdin,
           emitContractStdout: opts.emitContractStdout === true,
         });
         state.tuiApp = app;
@@ -542,14 +550,14 @@ function makeTuiAdapter({ state, hub, opts, io, logger }) {
   };
 }
 
-function renderFinal(result, opts, io, system) {
+async function renderFinal(result, opts, io, system) {
   const jPayload = result.contract?.canonical === true ? result.contract.j : result.contract;
   if (opts.emitContractStdout && jPayload && !result.contract?.error) {
     process.stdout.write(`${JSON.stringify(jPayload)}\n`);
     return;
   }
-  if (!io.isTTY || opts.plain) {
-    renderPlain(result.events ?? [], io, system);
+  if (!system.state.tuiApp) {
+    await renderPlain(result.events ?? [], io, system);
   }
   if (opts.json && result) {
     process.stdout.write(`${JSON.stringify({
@@ -562,7 +570,7 @@ function renderFinal(result, opts, io, system) {
     })}\n`);
     return;
   }
-  io.err.write(paint.dim('run ' + (result?.run_id ?? '?') + ' ended: ' + result?.terminal_reason + ' exit_code=' + (result?.exit_code ?? '') + ' events=' + (result?.event_count ?? 0)) + '\n');
+  io.err.write('run ' + (result?.run_id ?? '?') + ' ended: ' + result?.terminal_reason + ' exit_code=' + (result?.exit_code ?? '') + ' events=' + (result?.event_count ?? 0) + '\n');
 }
 
 async function renderPlain(events, io, system) {

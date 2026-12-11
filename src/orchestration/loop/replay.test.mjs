@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { replayVerb } from './replay.mjs';
+import { replayVerb, parseReplayArgs } from './replay.mjs';
 
 function writeTranscript(events) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-replay-'));
@@ -47,6 +47,20 @@ test('replay of a missing transcript exits 2', async () => {
   const io = { isTTY: false, out: { write() {} }, err: { write() {} } };
   const code = await replayVerb(['/nonexistent/transcript.jsonl'], io);
   assert.equal(code, 2);
+});
+
+test('replay renderer flags select TUI and plain explicitly', async () => {
+  assert.equal(parseReplayArgs(['run.jsonl', '--renderer', 'tui']).renderer, 'tui');
+  assert.equal(parseReplayArgs(['run.jsonl', '--tui']).renderer, 'tui');
+  assert.equal(parseReplayArgs(['run.jsonl', '--plain', '--tui']).plain, true);
+  assert.throws(() => parseReplayArgs(['run.jsonl', '--renderer', 'unknown']), /renderer must be/);
+  const transcriptPath = writeTranscript([USER, STARTED, F, I, K]);
+  const out = [];
+  const err = [];
+  const io = { isTTY: false, out: { write: text => out.push(String(text)) }, err: { write: text => err.push(String(text)) } };
+  assert.equal(await replayVerb([transcriptPath, '--tui', '--json'], io), 0);
+  assert.equal(JSON.parse(out.at(-1)).renderer, 'plain');
+  assert.ok(!err.join('').includes('\u001b'));
 });
 
 test('replay of a malformed transcript fails with the line number', async () => {

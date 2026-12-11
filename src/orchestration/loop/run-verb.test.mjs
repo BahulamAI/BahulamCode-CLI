@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRunArgs, taskFromStdinSync, RUN_HELP_TEXT } from './run-verb.mjs';
+import { parseRunArgs, taskFromStdinSync, wantsInteractiveTui, RUN_HELP_TEXT } from './run-verb.mjs';
 import { parseReplayArgs, REPLAY_HELP_TEXT } from './replay.mjs';
 
 test('positional task becomes the arg-source task (GAP-14 source=arg)', () => {
@@ -32,6 +32,30 @@ test('help and json/plain toggles parse', () => {
   assert.equal(opts.emitContractStdout, true);
   assert.equal(opts.task, 'task text');
   assert.ok(RUN_HELP_TEXT.includes('S1-S9'));
+});
+
+test('Ink attaches only to an interactive color TTY', () => {
+  const io = { isTTY: true, out: { isTTY: true } };
+  const opts = { plain: false, json: false, emitContractStdout: false };
+  const prior = { TERM: process.env.TERM, NO_COLOR: process.env.NO_COLOR };
+  try {
+    process.env.TERM = 'xterm-256color';
+    delete process.env.NO_COLOR;
+    assert.equal(wantsInteractiveTui(opts, io), true);
+    assert.equal(wantsInteractiveTui({ ...opts, plain: true }, io), false);
+    assert.equal(wantsInteractiveTui({ ...opts, emitContractStdout: true }, io), false);
+    assert.equal(wantsInteractiveTui(opts, { isTTY: false, out: { isTTY: false } }), false);
+    process.env.NO_COLOR = '1';
+    assert.equal(wantsInteractiveTui(opts, io), false);
+    delete process.env.NO_COLOR;
+    process.env.TERM = 'dumb';
+    assert.equal(wantsInteractiveTui(opts, io), false);
+  } finally {
+    for (const key of ['TERM', 'NO_COLOR']) {
+      if (prior[key] === undefined) delete process.env[key];
+      else process.env[key] = prior[key];
+    }
+  }
 });
 
 test('replay args parse transcript path and flags', () => {

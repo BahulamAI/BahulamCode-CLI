@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Bahulam Code CLI — ANSI Terminal UI. Bahulam's coding agent.
- * Zero React. Zero Ink. Zero flickering.
+ * Bahulam Code CLI — terminal entry point with optional Ink run/replay views.
  */
 
 import * as fs from 'node:fs';
