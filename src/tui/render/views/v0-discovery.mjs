@@ -62,7 +62,7 @@ export function renderV0(store, opts = {}) {
   }
   lines.push("");
   if (d.complete && d.allHealthy) {
-    lines.push(`  ${paint(STATUS.pass.color, "● Ready", ansi)} input loop arrives in Phase 3`);
+    lines.push(`  ${paint(STATUS.pass.color, "● Ready", ansi)} to accept messages`);
   } else if (d.complete) {
     lines.push(`  ${paint(STATUS.fail.color, "✗ Failed", ansi)} see log for details`);
   }
