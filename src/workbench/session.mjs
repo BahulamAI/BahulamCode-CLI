@@ -63,6 +63,8 @@ export function feedRegEvents(store, registry, repos) {
     for (const row of registry) {
         const isRepo = row.kind === 'repository';
         const repo = isRepo ? byHash.get(row.project_hash) : null;
+        if (isRepo && !repo) continue;
+        if (!isRepo && row.id !== 'orchestrator') continue;
         const name = repo?.name ?? (row.project_root ? basename(row.project_root) : null) ?? row.project_hash ?? row.id;
         const slug = isRepo ? name : 'orchestrator';
         if (seen.has(slug)) continue;

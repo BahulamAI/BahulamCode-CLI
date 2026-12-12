@@ -26,6 +26,12 @@ test('feedRegEvents keys workers by repo name (no collision)', () => {
   assert.ok(store.agents.has('notes-api'));
 });
 
+test('feedRegEvents only includes workers discovered in this session', () => {
+  const store = createStore();
+  feedRegEvents(store, REGISTRY, [REPOS[0]]);
+  assert.deepEqual([...store.agents.keys()], ['orchestrator', 'csv-tools']);
+});
+
 test('applyTurn populates run + A2A messages + answer', () => {
   const store = createStore();
   applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
