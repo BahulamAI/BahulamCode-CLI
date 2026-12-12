@@ -54,7 +54,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, signal: input.signal });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, onEvent: input.onEvent, signal: input.signal });
         }
 
         try {
@@ -99,7 +99,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls, signal }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls, onEvent, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -148,19 +148,53 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         if (dispatchRef) factoryOptions.transports = overrides.transports;
         const factory = new ClientFactory(factoryOptions);
         const client = await factory.createFromUrl(target.origin, target.pathname);
-        const result = await client.sendMessage({
-            message: Message.fromJSON({
-                messageId: randomUUID(),
-                role: Role.ROLE_USER,
-                parts: [{ text: String(task || '') }],
-                metadata: {
-                    ...(delegateTo && { workbenchWorkerId: delegateTo }),
-                    ...(operation && { workbenchOperation: operation }),
-                    ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
-                    ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
-                },
-            }),
-        }, { signal: controller.signal });
+        const messagePayload = Message.fromJSON({
+            messageId: randomUUID(),
+            role: Role.ROLE_USER,
+            parts: [{ text: String(task || '') }],
+            metadata: {
+                ...(delegateTo && { workbenchWorkerId: delegateTo }),
+                ...(operation && { workbenchOperation: operation }),
+                ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
+                ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
+            },
+        });
+
+        // M3: prefer the streaming send so the session can observe live tool
+        // progress (statusUpdate markers). Reconstruct the same {task,message}
+        // shape the non-streaming path returns so summarizeA2AResult is
+        // unchanged. Fall back to blocking sendMessage if streaming is absent.
+        let result = null;
+        if (typeof client.sendMessageStream === 'function') {
+            let finalTask = null;
+            let finalMessage = null;
+            const streamedArtifacts = [];
+            let lastState = null;
+            for await (const resp of client.sendMessageStream({ message: messagePayload }, { signal: controller.signal })) {
+                const p = resp?.payload;
+                if (!p) continue;
+                if (p.$case === 'task') finalTask = p.value;
+                else if (p.$case === 'message') finalMessage = p.value;
+                else if (p.$case === 'artifactUpdate') {
+                    if (p.value?.artifact) streamedArtifacts.push(p.value.artifact);
+                } else if (p.$case === 'statusUpdate') {
+                    if (p.value?.status?.state !== undefined) lastState = p.value.status.state;
+                    const marker = p.value?.metadata?.marker;
+                    if (marker) {
+                        try { onEvent?.({ marker: String(marker), detail: p.value?.metadata?.detail }); } catch { /* observer must not fail the reply */ }
+                    }
+                }
+            }
+            if (finalTask || finalMessage || streamedArtifacts.length) {
+                const task = finalTask ? { ...finalTask } : { id: undefined, status: {}, artifacts: [] };
+                task.artifacts = [...(finalTask?.artifacts || []), ...streamedArtifacts];
+                if (lastState !== null && task.status) task.status = { ...(task.status || {}), state: lastState };
+                result = { task, message: finalMessage };
+            }
+        }
+        if (!result) {
+            result = await client.sendMessage({ message: messagePayload }, { signal: controller.signal });
+        }
         const taskResult = result?.task || result;
         onTask?.({ childTaskId: taskResult?.id, state: TaskState[taskResult?.status?.state] });
 

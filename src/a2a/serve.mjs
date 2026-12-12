@@ -478,6 +478,20 @@ function serverEvents(eventBus, taskId, contextId) {
                     status: { state: TaskState.TASK_STATE_WORKING, timestamp: new Date().toISOString(), message: undefined },
                     metadata: { marker: ev?.marker || '', detail: String(ev?.message || ev?.detail || '') },
                 }));
+                return;
+            }
+            // M3: stream tool-call lifecycle + intermediate content so the
+            // session TUI can render live per-step progress (not just the
+            // final answer). detail is a JSON payload the client parses.
+            if (type === 'tool_call' || type === 'tool_done' || type === 'content') {
+                check();
+                let detail = String(ev?.message || ev?.detail || '');
+                try { detail = JSON.stringify(ev?.data ?? {}); } catch { /* not serializable — keep string */ }
+                eventBus.publish(AgentEvent.statusUpdate({
+                    ...base,
+                    status: { state: TaskState.TASK_STATE_WORKING, timestamp: new Date().toISOString(), message: undefined },
+                    metadata: { marker: type, detail },
+                }));
             }
         },
         done(ok, output, usage, toolCalls = 0) {

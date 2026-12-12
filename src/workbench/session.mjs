@@ -130,6 +130,36 @@ export function applyTurn(store, { task, answer, repoName, terminalReason = 'suc
     return messageId;
 }
 
+/**
+ * M3: feed a streamed tool-lifecycle marker into the store so V4/V6 render
+ * call rows live. Deliberately does NOT bump the per-agent CALLS stat (that
+ * total is set once by applyTurn from the final A2A tool_calls metadata) so we
+ * don't double-count live CALL_START events.
+ */
+export function feedLiveToolEvent(store, marker, detail, repoName) {
+    let data = {};
+    try { data = (typeof detail === 'string' ? JSON.parse(detail) : detail) || {}; } catch { data = {}; }
+    const callId = typeof data.call_id === 'string' && data.call_id ? data.call_id : randomUUID();
+    const toolName = String(data.tool || 'tool');
+    if (marker === 'tool_call') {
+        apply(store, { kind: KIND.CALL_START, call_id: callId, command: toolName, timeout_ms: 180000, ts: nowIso() });
+        return { text: `${toolName} — running…` };
+    }
+    if (marker === 'tool_done') {
+        const success = data.success !== false;
+        apply(store, {
+            kind: KIND.RESULT, call_id: callId, status: success ? 'pass' : 'fail',
+            exit_code: success ? 0 : 1, duration_ms: Number(data.duration_ms) || 0,
+            command: toolName, started_at: nowIso(), sandbox_id: 'session', stdout_tail_16k: '', ts: nowIso(),
+        });
+        return { text: `${toolName} — ${success ? 'done' : 'failed'}` };
+    }
+    if (marker === 'content') {
+        return { text: String(data.text || data.message || 'thinking…').slice(0, 80) };
+    }
+    return null;
+}
+
 export function shiftView(current, delta) {
     const base = current ?? '3';
     const idx = VIEW_ORDER.indexOf(base);
@@ -241,6 +271,10 @@ export async function runWorkbenchSession() {
             delegateTo: worker.id,
             onUsage: (usage) => { lastUsage = usage; },
             onToolCalls: (count) => { lastToolCalls = count; },
+            onEvent: ({ marker, detail }) => {
+                const ev = feedLiveToolEvent(store, marker, detail, repoName);
+                if (ev?.text) onStatus(`${repoName}: ${ev.text}`);
+            },
             signal,
         });
         if (signal?.aborted) return false;
