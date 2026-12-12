@@ -28,6 +28,10 @@ export function renderV7(store, opts = {}) {
   if (run?.terminal_reason === "success" || !run) {
     lines.push(" Task Output");
     lines.push(`  ${cap(run?.task_summary ?? "(no run record)", wide ? 96 : 56)}`);
+    if (run?.session_answer) {
+      lines.push(" Answer");
+      lines.push(`  ${cap(String(run.session_answer), wide ? 96 : 56)}`);
+    }
   } else {
     lines.push(" Failure Evidence");
     lines.push(`  reason       ${run?.terminal_reason ?? "-"}`);

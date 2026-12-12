@@ -1,27 +1,30 @@
 /**
- * Workbench session — Phase 3 of the unified workbench TUI.
+ * Workbench session — Phase 4 of the unified workbench TUI.
  *
  * `bahulamCli-dev workbench` (bare, no subcommand):
  *   1. discover repos (current dir, or one level deep)
  *   2. auto-register + spawn agents (they STAY alive)
  *   3. render the live Ink discovery checklist (falls back to logfmt)
- *   4. enter a keep-alive input loop: natural-language → orchestrator → worker
- *   5. `/quit` tears everything down.
- *
- * This is M1: the discovery screen is live Ink; the chat loop is a plain
- * line editor that routes each message through the A2A orchestrator and prints
- * the answer. The full live orchestration timeline (V3 Run / V7 Result per-step)
- * is a later phase (delegate is a blocking request/response today).
+ *   4. feed registry rows + each message's A2A turn into the TUI store
+ *   5. render each message's result into the Ink views (V2 topology, V3 run,
+ *      V7 result) with key-based navigation, then keep accepting input until
+ *      `/quit`.
  */
 
 import readline from 'node:readline';
+import { basename } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { EventBus } from '../events/index.mjs';
-import { createInteractiveApp, attachBus } from '../tui/index.mjs';
-import { createStore } from '../tui/lib/store.mjs';
+import { createInteractiveApp, attachBus, renderView } from '../tui/index.mjs';
+import { createStore, apply } from '../tui/lib/store.mjs';
+import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 
 const ORCHESTRATOR_FALLBACK_CARD = 'http://127.0.0.1:8777/.well-known/agent-card.json';
+const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7'];
+
+const nowIso = () => new Date().toISOString();
 
 /**
  * Robust line reader: works for both TTY and piped stdin (a plain
@@ -45,6 +48,95 @@ function makeLineReader(rl) {
             waiters.push(resolve);
         });
     };
+}
+
+/**
+ * Feed registry rows into the store as B_registry_row (REG) events so the
+ * V2 Topology view has agents to render. Workers collide on `agent_slug`
+ * ("worker"), so we key them by repo name/hash for a unique per-repo row.
+ */
+export function feedRegEvents(store, registry, repos) {
+    const byHash = new Map();
+    for (const repo of repos) byHash.set(repo.hash, repo);
+    const seen = new Set();
+    for (const row of registry) {
+        const isRepo = row.kind === 'repository';
+        const repo = isRepo ? byHash.get(row.project_hash) : null;
+        const name = repo?.name ?? (row.project_root ? basename(row.project_root) : null) ?? row.project_hash ?? row.id;
+        const slug = isRepo ? name : 'orchestrator';
+        if (seen.has(slug)) continue;
+        seen.add(slug);
+        apply(store, {
+            kind: KIND.REG,
+            id: row.id,
+            agent_slug: slug,
+            agent_card_url: row.agent_card_url ?? null,
+            registry_kind: row.kind ?? 'host-process',
+            root_kind: row.root_kind ?? (isRepo ? 'repository' : 'standalone'),
+            access: row.access ?? 'read-write',
+            project_root: row.project_root ?? null,
+            project_hash: row.project_hash ?? null,
+            sandbox_id: row.sandbox_id ?? null,
+            health_last_verified: nowIso(),
+            transport: row.transport ?? 'A2A JSON-RPC',
+        });
+    }
+}
+
+/**
+ * Strip the delegate wrapper(s) down to the actual answer text. The delegate
+ * hops client → orchestrator → worker, so the answer can be nested inside
+ * multiple `A2A task <id> (label):\n…` envelopes. Unwrap every leading one.
+ */
+export function extractAnswer(result) {
+    let s = String(result).trim();
+    for (let i = 0; i < 6; i += 1) {
+        if (!s.startsWith('A2A task ')) break;
+        const nl = s.indexOf('\n');
+        if (nl === -1) break;
+        const rest = s.slice(nl + 1).trim();
+        if (!rest) break;
+        s = rest;
+    }
+    return s;
+}
+
+/**
+ * Synthesize a completed NL turn into the store: USER + A2A request/response
+ * + I_run, so V3 (run flow) and V7 (result) render the message's orchestration.
+ */
+export function applyTurn(store, { task, answer, repoName, terminalReason = 'success' }) {
+    const messageId = randomUUID();
+    const ts = nowIso();
+    apply(store, { kind: KIND.USER, text: task, source: 'session', ts });
+    apply(store, { kind: KIND.A2A, message_id: messageId, from_agent: 'orchestrator', to_agent: 'orchestrator', type: 'delegate', ts });
+    apply(store, { kind: KIND.A2A, response_to_message_id: messageId, status: terminalReason === 'fail' ? 'failed' : 'completed', summary: answer, ts });
+    apply(store, {
+        kind: KIND.RUN,
+        run_id: randomUUID(),
+        terminal_reason: terminalReason,
+        exit_code: terminalReason === 'fail' ? 1 : 0,
+        task_summary: repoName ? `${repoName}: ${task}` : task,
+        session_answer: answer,
+        ts,
+    });
+    return messageId;
+}
+
+export function shiftView(current, delta) {
+    const base = current ?? '3';
+    const idx = VIEW_ORDER.indexOf(base);
+    const next = (idx + delta + VIEW_ORDER.length) % VIEW_ORDER.length;
+    return VIEW_ORDER[next];
+}
+
+/** Render one view frame (the 8 Ink views as text) to stdout. */
+function renderSessionFrame(store, requestedView, { cols, rows }) {
+    const viewId = requestedView ?? (store.run ? '7' : '3');
+    const lines = renderView(viewId, store, { cols, rows, ansi: false });
+    for (const line of lines) process.stdout.write(`${line}\n`);
+    process.stdout.write('\n');
+    return viewId;
 }
 
 /**
@@ -86,6 +178,7 @@ export async function runWorkbenchSession() {
         await new Promise((resolve) => setTimeout(resolve, 450));
         if (unsub && typeof unsub.unsubscribe === 'function') unsub.unsubscribe();
         app.close();
+        app = null;
     }
 
     // ── 3. Resolve orchestrator + worker→repo mapping from the registry ──────
@@ -111,27 +204,47 @@ export async function runWorkbenchSession() {
         return 1;
     }
 
-    process.stdout.write(`\nWorkbench session ready — ${repos.length} repo(s), ${agents.workers.length + 1} agent(s).\n`);
-    process.stdout.write(`Target a repo with @name. Commands: /quit | /exit\n\n`);
+    // ── 4. Feed registry rows into the store so V2 Topology has agents ──────
+    feedRegEvents(store, registry, repos);
 
-    // ── 4. Keep-alive input loop: NL → A2A ───────────────────────────────────
+    // ── 5. Keep-alive loop: NL → A2A, rendered into the views ────────────────
+    const cols = process.stdout.columns || 80;
+    const rows = process.stdout.rows || 30;
+    let currentView = '3';
+
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: interactive });
     const nextLine = makeLineReader(rl);
 
     let code = 0;
     try {
-        process.stdout.write('› ');
+        process.stdout.write(`\nWorkbench session — ${repos.length} repo(s), ${agents.workers.length + 1} agent(s).\n`);
+        process.stdout.write('Keys: 0-8 view · j/k prev/next · q quit · /help\n\n');
+        renderSessionFrame(store, currentView, { cols, rows });
+
         for (;;) {
+            process.stdout.write('› ');
             const line = await nextLine();
             if (line == null) break; // EOF (Ctrl+D / closed input)
 
             const trimmed = String(line).trim();
-            if (!trimmed) {
-                process.stdout.write('› ');
+            if (!trimmed) continue;
+
+            if (trimmed === '/quit' || trimmed === '/exit' || trimmed === 'quit' || trimmed === 'q' || trimmed === '\\q') break;
+            if (trimmed === '/help' || trimmed === '?' || trimmed === 'h') {
+                process.stdout.write('Commands: 0-8=view · j=prev · k=next · q=quit · @repo <msg> · /help\n');
                 continue;
             }
-            if (trimmed === '/quit' || trimmed === '/exit' || trimmed === 'quit' || trimmed === '\\q') break;
 
+            const isView = /^[0-7]$/.test(trimmed);
+            if (isView) {
+                currentView = trimmed;
+                renderSessionFrame(store, currentView, { cols, rows });
+                continue;
+            }
+            if (trimmed === 'j') { currentView = shiftView(currentView, -1); renderSessionFrame(store, currentView, { cols, rows }); continue; }
+            if (trimmed === 'k') { currentView = shiftView(currentView, +1); renderSessionFrame(store, currentView, { cols, rows }); continue; }
+
+            // ── natural-language message: delegate via orchestrator ──────────
             let worker = primaryWorker;
             let task = trimmed;
             const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);
@@ -139,7 +252,6 @@ export async function runWorkbenchSession() {
                 const match = workersByName.get(targeted[1]) ?? workersByHash.get(targeted[1]);
                 if (!match) {
                     process.stdout.write(`Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}\n`);
-                    process.stdout.write('› ');
                     continue;
                 }
                 worker = match;
@@ -154,8 +266,13 @@ export async function runWorkbenchSession() {
                 protocol: 'a2a',
                 delegateTo: worker.id,
             });
-            process.stdout.write(`${result}\n\n`);
-            process.stdout.write('› ');
+            const raw = String(result).trim();
+            const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
+            const answer = failed ? raw : extractAnswer(result);
+
+            applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success' });
+            currentView = '7';
+            renderSessionFrame(store, currentView, { cols, rows });
         }
     } finally {
         rl.close();
