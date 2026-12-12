@@ -15,7 +15,7 @@ import readline from 'node:readline';
 import { basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EventBus } from '../events/index.mjs';
-import { createInteractiveApp, attachBus, renderView } from '../tui/index.mjs';
+import { createInteractiveApp, attachBus, renderView, formatUsageMeter } from '../tui/index.mjs';
 import { createStore, apply } from '../tui/lib/store.mjs';
 import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
@@ -105,7 +105,7 @@ export function extractAnswer(result) {
  * Synthesize a completed NL turn into the store: USER + A2A request/response
  * + I_run, so V3 (run flow) and V7 (result) render the message's orchestration.
  */
-export function applyTurn(store, { task, answer, repoName, terminalReason = 'success' }) {
+export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null }) {
     const messageId = randomUUID();
     const ts = nowIso();
     apply(store, { kind: KIND.USER, text: task, source: 'session', ts });
@@ -118,6 +118,7 @@ export function applyTurn(store, { task, answer, repoName, terminalReason = 'suc
         exit_code: terminalReason === 'fail' ? 1 : 0,
         task_summary: repoName ? `${repoName}: ${task}` : task,
         session_answer: answer,
+        ...(usage ? { usage } : {}),
         ts,
     });
     return messageId;
@@ -135,6 +136,8 @@ function renderSessionFrame(store, requestedView, { cols, rows }) {
     const viewId = requestedView ?? (store.run ? '7' : '3');
     const lines = renderView(viewId, store, { cols, rows, ansi: false });
     for (const line of lines) process.stdout.write(`${line}\n`);
+    const meter = formatUsageMeter(store.run?.usage);
+    if (meter) process.stdout.write(`\n  ${meter}\n`);
     process.stdout.write('\n');
     return viewId;
 }
@@ -260,17 +263,19 @@ export async function runWorkbenchSession() {
 
             const repoName = repos.find((r) => r.hash === worker.project_hash)?.name ?? worker.id;
             process.stdout.write(`→ ${repoName}: delegating via orchestrator…\n`);
+            let lastUsage = null;
             const result = await RemoteTriggerTool.call({
                 endpoint: orchestrator.agent_card_url,
                 task,
                 protocol: 'a2a',
                 delegateTo: worker.id,
+                onUsage: (usage) => { lastUsage = usage; },
             });
             const raw = String(result).trim();
             const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
             const answer = failed ? raw : extractAnswer(result);
 
-            applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success' });
+            applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage });
             currentView = '7';
             renderSessionFrame(store, currentView, { cols, rows });
         }

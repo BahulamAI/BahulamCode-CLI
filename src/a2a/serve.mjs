@@ -94,6 +94,7 @@ let observe = () => {};
             let attempt = null;
             let executionError = null;
             let failureKind = null;
+            const modelUsage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, model: null };
             const targetWorkerId = shortIdentifier(publicMetadata.workbenchWorkerId);
             const parentTaskId = shortIdentifier(publicMetadata.workbenchParentTaskId);
             const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, ...fields });
@@ -106,16 +107,16 @@ let observe = () => {};
 
             // Every A2A streaming turn begins with a task snapshot (submitted).
             events.submit(workbenchDispatchRef === undefined ? userMessage : { ...userMessage, metadata: publicMetadata });
-            const finish = async (ok, output) => {
+            const finish = async (ok, output, usage) => {
                 if (attempt) {
                     try { await managed.record(attempt, ok ? 'completed' : 'failed'); }
                     catch (error) {
-                        const artifactId = events.done(false, error.message);
+                        const artifactId = events.done(false, error.message, usage);
                         trace('task.failed', { reason: 'event_not_acknowledged', hasArtifact: Boolean(artifactId), artifactId });
                         return;
                     }
                 }
-                const artifactId = events.done(ok, output);
+                const artifactId = events.done(ok, output, usage);
                 trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
@@ -139,13 +140,14 @@ let observe = () => {};
                     check();
                     trace('handoff.sent', { targetWorkerId: worker.id });
                     let receipt;
+                    let delegatedUsage = null;
                     const output = await RemoteTriggerTool.call({ endpoint: worker.agent_card_url, task: instruction, protocol: 'a2a', operation,
-                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; } });
+                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; }, onUsage: usage => { delegatedUsage = usage; } });
                     check();
                     const ok = !output.startsWith('A2A error:');
                     trace(ok ? 'handoff.returned' : 'handoff.failed', { targetWorkerId: worker.id, ...receipt });
                     if (!ok) failureKind = 'handoff_failed';
-                    await finish(ok, output);
+                    await finish(ok, output, delegatedUsage);
                     return;
                 }
                 if (sandboxCompose || operation === 'sandbox-exec') {
@@ -219,12 +221,15 @@ let observe = () => {};
                     onInstructionFiles: files => trace('context.instructions', {
                         files: files.map(file => ({ path: file.path, hash: file.hash })),
                     }),
-                    onModelUsage: ({ requestedModel, reportedModel, usage, cache }) => trace('model.response', {
-                        requestedModel: shortIdentifier(requestedModel), reportedModel: shortIdentifier(reportedModel),
-                        inputTokens: numberOrNull(usage?.input_tokens), outputTokens: numberOrNull(usage?.output_tokens),
-                        cacheReadTokens: numberOrNull(cache?.read), cacheWriteTokens: numberOrNull(cache?.write),
-                        cachePromptTokens: numberOrNull(cache?.prompt), costUsd: numberOrNull(usage?.cost),
-                    }),
+                    onModelUsage: ({ requestedModel, reportedModel, usage, cache }) => {
+                        accumulateModelUsage(modelUsage, { requestedModel, reportedModel, usage });
+                        return trace('model.response', {
+                            requestedModel: shortIdentifier(requestedModel), reportedModel: shortIdentifier(reportedModel),
+                            inputTokens: numberOrNull(usage?.input_tokens), outputTokens: numberOrNull(usage?.output_tokens),
+                            cacheReadTokens: numberOrNull(cache?.read), cacheWriteTokens: numberOrNull(cache?.write),
+                            cachePromptTokens: numberOrNull(cache?.prompt), costUsd: numberOrNull(usage?.cost),
+                        });
+                    },
                     ...modelOptions,
                     sessionId: `a2a_${taskId}`,
                     defaultModel: null,
@@ -238,7 +243,7 @@ let observe = () => {};
                 }
                 const result = outcome.result || {};
                 const ok = !executionError && result.status !== 'failed' && result.success !== false;
-                await finish(ok, executionError || result.output || '');
+                await finish(ok, executionError || result.output || '', usageSnapshot(modelUsage));
             } catch (err) {
                 if (err?.name === 'AbortError') {
                     trace('task.canceled');
@@ -308,6 +313,34 @@ function shortIdentifier(value) {
 
 function numberOrNull(value) {
     return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** Accumulate one `onModelUsage` notification into the per-turn meter. */
+function accumulateModelUsage(acc, { requestedModel, reportedModel, usage }) {
+    const input = numberOrNull(usage?.input_tokens);
+    const output = numberOrNull(usage?.output_tokens);
+    const cost = numberOrNull(usage?.cost);
+    if (input !== null) acc.input_tokens += input;
+    if (output !== null) acc.output_tokens += output;
+    if (cost !== null) acc.cost_usd += cost;
+    const model = reportedModel || requestedModel || usage?.model;
+    if (typeof model === 'string' && model) acc.model = model;
+    return acc;
+}
+
+/** Return the canonical `{ input_tokens, output_tokens, cost_usd, model }` snapshot, or undefined. */
+function usageSnapshot(acc) {
+    if (!acc) return undefined;
+    const input = acc.input_tokens || 0;
+    const output = acc.output_tokens || 0;
+    const costUsd = acc.cost_usd || 0;
+    if (!input && !output && !costUsd && !acc.model) return undefined;
+    return {
+        input_tokens: input,
+        output_tokens: output,
+        cost_usd: costUsd,
+        ...(acc.model ? { model: acc.model } : {}),
+    };
 }
 
 function findLocalAgent(agent, port, host) {
@@ -436,7 +469,7 @@ function serverEvents(eventBus, taskId, contextId) {
                 }));
             }
         },
-        done(ok, output) {
+        done(ok, output, usage) {
             const artifactId = output ? crypto.randomUUID() : undefined;
             if (output) {
                 eventBus.publish(AgentEvent.artifactUpdate({
@@ -446,7 +479,7 @@ function serverEvents(eventBus, taskId, contextId) {
                         name: 'Result',
                         description: 'Agent result',
                         parts: [{ content: { $case: 'text', value: output }, metadata: undefined, filename: '', mediaType: 'text/plain' }],
-                        metadata: undefined,
+                        metadata: usage ? { usage } : undefined,
                         extensions: [],
                     },
                     lastChunk: true,

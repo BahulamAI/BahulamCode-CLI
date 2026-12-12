@@ -1,6 +1,7 @@
 import { STATUS } from "../../lib/glyphs.mjs";
 import { paint } from "../../lib/ansi.mjs";
 import { midTrunc, cap } from "../../lib/timefmt.mjs";
+import { formatUsageMeter } from "../../lib/usage.mjs";
 import { constrain, chromeLine } from "./layout.mjs";
 import { countsSummary } from "../../lib/store.mjs";
 
@@ -48,6 +49,12 @@ export function renderV7(store, opts = {}) {
       const clean = destroyed === total;
       lines.push(`  sandboxes    ${destroyed}/${total} destroyed ${clean ? "cleanly" : "with stragglers"}`);
     }
+  }
+
+  const usageMeter = formatUsageMeter(run?.usage);
+  if (usageMeter) {
+    lines.push("");
+    lines.push(` Cost / Model  ${usageMeter}`);
   }
 
   lines.push("");

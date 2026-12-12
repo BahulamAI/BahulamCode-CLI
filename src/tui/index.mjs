@@ -15,6 +15,7 @@ export { KIND, normalizeEvent, attachBus, jsonlSource, jsonlSourceSync } from ".
 export { createStore, apply, countsSummary, TIMELINE_CAP } from "./lib/store.mjs";
 export { createChunkThrottle } from "./lib/chunk-throttle.mjs";
 export { FOLLOW, PAUSED, createFollowState, onUserScroll, toggleFollow, jumpLatest, renderFollowBadge } from "./lib/follow.mjs";
+export { normalizeUsage, formatTokenCount, formatCostUsd, formatUsageMeter } from "./lib/usage.mjs";
 export { renderLogfmtLines, renderTeardownLine } from "./render/logfmt.mjs";
 export { createStreamRouter } from "./render/purity.mjs";
 export { renderPlainStream, storeCounts };

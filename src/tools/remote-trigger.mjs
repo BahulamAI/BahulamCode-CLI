@@ -54,7 +54,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage });
         }
 
         try {
@@ -99,7 +99,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -166,15 +166,18 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
             return `A2A task submitted to ${target.origin} (task id: ${taskId}).`;
         }
         const summary = summarizeA2AResult(result, TaskState);
+        if (summary.usage) {
+            try { onUsage?.(summary.usage); } catch { /* usage observer must never fail the reply */ }
+        }
         // GAP-09: D_a2a_message for the worker's response.
         publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
             message_id: randomUUID(),
             response_to_message_id: messageId,
             from_agent: toAgent,
             to_agent: fromAgent,
-            payload_json: JSON.stringify({ reply: summary }),
+            payload_json: JSON.stringify({ reply: summary.text }),
         }));
-        return summary;
+        return summary.text;
     } catch (err) {
         return `A2A error: ${err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
     } finally {
@@ -231,7 +234,7 @@ function isRegisteredA2AEndpoint(endpoint) {
     }
 }
 
-function summarizeA2AResult(result, TaskState) {
+export function summarizeA2AResult(result, TaskState) {
     const task = result?.task || result;
     const pieces = [];
     for (const artifact of task?.artifacts || []) {
@@ -250,10 +253,45 @@ function summarizeA2AResult(result, TaskState) {
     const state = task?.status?.state;
     const id = task?.id || task?.taskId;
     const label = TaskState[state]?.replace('TASK_STATE_', '').toLowerCase();
+    const usage = extractUsageMetadata(task, result);
     if (state === TaskState.TASK_STATE_FAILED || state === TaskState.TASK_STATE_CANCELED || state === TaskState.TASK_STATE_REJECTED) {
-        return `A2A error: task ${id || 'unknown'} ${label}${output ? `: ${output}` : '.'}`;
+        return { text: `A2A error: task ${id || 'unknown'} ${label}${output ? `: ${output}` : '.'}`, usage };
     }
-    if (output) return `${id ? `A2A task ${id}${label ? ` (${label})` : ''}:\n` : ''}${output}`;
-    if (state) return `A2A task ${id || ''} finished with state ${state}; no text artifact was returned.`.trim();
-    return JSON.stringify(result, null, 2);
+    if (output) return { text: `${id ? `A2A task ${id}${label ? ` (${label})` : ''}:\n` : ''}${output}`, usage };
+    if (state) return { text: `A2A task ${id || ''} finished with state ${state}; no text artifact was returned.`.trim(), usage };
+    return { text: JSON.stringify(result, null, 2), usage };
+}
+
+/** Pull the accumulated model usage off the A2A artifact/task metadata. */
+function extractUsageMetadata(task, result) {
+    const candidates = [];
+    for (const artifact of task?.artifacts || []) {
+        if (artifact?.metadata?.usage) candidates.push(artifact.metadata.usage);
+        else if (artifact?.metadata?.model_usage) candidates.push(artifact.metadata.model_usage);
+    }
+    if (task?.metadata?.usage) candidates.push(task.metadata.usage);
+    else if (task?.metadata?.model_usage) candidates.push(task.metadata.model_usage);
+    if (result?.message?.metadata?.usage) candidates.push(result.message.metadata.usage);
+    if (result?.metadata?.usage) candidates.push(result.metadata.usage);
+
+    let merged = null;
+    for (const usage of candidates) {
+        if (!usage || typeof usage !== 'object') continue;
+        merged ??= { input_tokens: 0, output_tokens: 0, cost_usd: 0 };
+        const pick = (keys) => {
+            for (const key of keys) {
+                const value = Number(usage[key]);
+                if (Number.isFinite(value) && value >= 0) return value;
+            }
+            return null;
+        };
+        const input = pick(['input_tokens', 'inputTokens', 'prompt_tokens', 'total_input_tokens']);
+        const output = pick(['output_tokens', 'outputTokens', 'completion_tokens', 'total_output_tokens']);
+        const cost = pick(['cost_usd', 'costUsd', 'total_cost_usd', 'total_cost', 'cost']);
+        if (input !== null) merged.input_tokens += input;
+        if (output !== null) merged.output_tokens += output;
+        if (cost !== null) merged.cost_usd += cost;
+        if (typeof usage.model === 'string' && usage.model) merged.model = usage.model;
+    }
+    return merged;
 }

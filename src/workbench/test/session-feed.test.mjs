@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { TaskState } from '@a2a-js/sdk';
 import { createStore } from '../../tui/lib/store.mjs';
-import { renderView } from '../../tui/index.mjs';
+import { renderView, formatUsageMeter } from '../../tui/index.mjs';
+import { summarizeA2AResult } from '../../tools/remote-trigger.mjs';
 import { feedRegEvents, applyTurn, shiftView, extractAnswer } from '../session.mjs';
 
 const REPOS = [
@@ -75,4 +77,83 @@ test('applyTurn marks failure via terminalReason', () => {
   applyTurn(store, { task: 'x', answer: 'A2A error: failed', repoName: 'r', terminalReason: 'fail' });
   assert.equal(store.run.terminal_reason, 'fail');
   assert.equal(store.run.exit_code, 1);
+});
+
+test('summarizeA2AResult preserves artifact metadata.usage across the A2A hop', () => {
+  const usage = { input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' };
+  const result = {
+    task: {
+      id: 'task-1',
+      status: { state: TaskState.TASK_STATE_COMPLETED },
+      artifacts: [{
+        artifactId: 'a1',
+        name: 'Result',
+        parts: [{ content: { $case: 'text', value: 'hi' }, mediaType: 'text/plain' }],
+        metadata: { usage },
+        extensions: [],
+      }],
+    },
+  };
+  const summary = summarizeA2AResult(result, TaskState);
+  assert.match(summary.text, /hi/);
+  assert.deepEqual(summary.usage, usage);
+});
+
+test('summarizeA2AResult returns null usage when nothing was attached', () => {
+  const result = {
+    task: {
+      id: 'task-2',
+      status: { state: TaskState.TASK_STATE_COMPLETED },
+      artifacts: [{ artifactId: 'a2', name: 'Result', parts: [{ content: { $case: 'text', value: 'ok' }, mediaType: 'text/plain' }], extensions: [] }],
+    },
+  };
+  const summary = summarizeA2AResult(result, TaskState);
+  assert.match(summary.text, /ok/);
+  assert.equal(summary.usage, null);
+});
+
+test('applyTurn persists usage on the run record', () => {
+  const usage = { input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' };
+  const store = createStore();
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage });
+  assert.deepEqual(store.run.usage, usage);
+});
+
+test('applyTurn omits usage from the run record when absent', () => {
+  const store = createStore();
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  assert.equal(store.run.usage, undefined);
+});
+
+test('V7 renders the cost/model-usage meter line', () => {
+  const store = createStore();
+  applyTurn(store, {
+    task: 'say hi', answer: 'Hi', repoName: 'csv-tools',
+    usage: { input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' },
+  });
+  const text = renderView('7', store, { cols: 100, rows: 30, ansi: false }).join('\n');
+  assert.match(text, /Cost \/ Model\s+18\.7K in · 4 out · \$0\.0026 · deepseek\/deepseek-chat-v3-0324/);
+});
+
+test('V7 omits the cost meter when usage is absent or zeroed', () => {
+  const empty = createStore();
+  applyTurn(empty, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  const emptyText = renderView('7', empty, { cols: 100, rows: 30, ansi: false }).join('\n');
+  assert.doesNotMatch(emptyText, /Cost \/ Model/);
+
+  const zeroed = createStore();
+  applyTurn(zeroed, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage: { input_tokens: 0, output_tokens: 0 } });
+  const zeroedText = renderView('7', zeroed, { cols: 100, rows: 30, ansi: false }).join('\n');
+  assert.doesNotMatch(zeroedText, /Cost \/ Model/);
+});
+
+test('formatUsageMeter matches the Rust TUI style and is null-safe', () => {
+  assert.equal(formatUsageMeter(null), null);
+  assert.equal(formatUsageMeter(undefined), null);
+  assert.equal(formatUsageMeter({}), null);
+  assert.equal(
+    formatUsageMeter({ input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' }),
+    '18.7K in · 4 out · $0.0026 · deepseek/deepseek-chat-v3-0324',
+  );
+  assert.equal(formatUsageMeter({ input_tokens: 1500000, output_tokens: 56 }), '1.5M in · 56 out');
 });
