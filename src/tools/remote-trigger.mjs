@@ -186,13 +186,12 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
                 }
             }
             if (finalTask || finalMessage || streamedArtifacts.length) {
-                const task = finalTask ? { ...finalTask } : { id: undefined, status: {}, artifacts: [] };
-                task.artifacts = [...(finalTask?.artifacts || []), ...streamedArtifacts];
-                if (lastState !== null && task.status) task.status = { ...(task.status || {}), state: lastState };
-                result = { task, message: finalMessage };
+                result = reconstructStreamResult({ finalTask, finalMessage, streamedArtifacts, lastState });
+            } else {
+                throw new Error('stream ended without a task or message');
             }
         }
-        if (!result) {
+        else {
             result = await client.sendMessage({ message: messagePayload }, { signal: controller.signal });
         }
         const taskResult = result?.task || result;
@@ -224,6 +223,21 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         clearTimeout(timeout);
         signal?.removeEventListener('abort', abort);
     }
+}
+
+export function reconstructStreamResult({ finalTask, finalMessage, streamedArtifacts = [], lastState = null }) {
+    const task = finalTask ? { ...finalTask } : { id: undefined, status: {}, artifacts: [] };
+    const artifacts = [...(finalTask?.artifacts || [])];
+    const seen = new Set(artifacts.map(a => a?.artifactId || a?.id).filter(Boolean));
+    for (const artifact of streamedArtifacts) {
+        const id = artifact?.artifactId || artifact?.id;
+        if (id && seen.has(id)) continue;
+        if (id) seen.add(id);
+        artifacts.push(artifact);
+    }
+    task.artifacts = artifacts;
+    if (lastState !== null) task.status = { ...(task.status || {}), state: lastState };
+    return { task, message: finalMessage };
 }
 
 const MAX_D_PAYLOAD_JSON_BYTES = 4096;
