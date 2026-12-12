@@ -858,7 +858,16 @@ export class LocalAgent {
         const systemForOR = isAnthropic
             ? { role: 'system', content: cacheableSystem(systemPrompt) }
             : { role: 'system', content: systemPrompt };
-        const messagesForOR = isAnthropic ? withMessageBreakpoint(messages) : messages;
+        // Non-Anthropic upstreams (DeepSeek, OpenAI, Gemini via OpenRouter) speak
+        // the OpenAI chat-completions schema. The in-memory history is stored in
+        // Anthropic block form (assistant tool_use blocks, user tool_result
+        // blocks), so it must be converted to OpenAI `tool_calls` / role=tool
+        // messages here — exactly as _callGateway and _callOpenAI already do.
+        // Without this, tool results never round-trip to the model: it re-issues
+        // the same tool call every turn until the max-turn cap (calls=0
+        // effective progress) instead of reading the result and answering.
+        // Anthropic/* via OpenRouter stays in native Anthropic form.
+        const messagesForOR = isAnthropic ? withMessageBreakpoint(messages) : messages.flatMap(toOpenAIMessage);
         const orMessages = [systemForOR, ...messagesForOR];
 
         // Same tool-schema shape as before, but tag the last tool for Anthropic
