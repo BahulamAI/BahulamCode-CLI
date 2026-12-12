@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mapEvidenceToToolResult, runShellInSandbox } from '../shell-sandbox-adapter.mjs';
+import { createScopedToolExecutor } from '../../terminal/agents.mjs';
 
 test('mapEvidenceToToolResult: pass → success true + stdout', () => {
     const r = mapEvidenceToToolResult({ status: 'pass', exit_code: 0, stdout_tail_16k: 'hello\n', stderr_tail_16k: '' });
@@ -76,4 +77,17 @@ test('runShellInSandbox: runSandboxCommand throws → sandbox error', async () =
     const r = await runShellInSandbox({ command: 'echo hi' }, { cwd: '/x', composeFile: 'c', manager: null }, { runSandboxCommand: stub });
     assert.equal(r.success, false);
     assert.match(r.output, /Sandbox error: boom/);
+});
+
+test('sandbox worker never falls through to host tools', async () => {
+    let hostCalls = 0;
+    const base = { execute: async () => { hostCalls += 1; return { success: true }; } };
+    const sandbox = { cwd: '/repo', composeFile: '/repo/docker-compose.yml', manager: {} };
+    const worker = createScopedToolExecutor(base, { name: 'worker', tools: ['write_file'] }, { sandbox });
+    const result = await worker.execute('write_file', { file_path: '/repo/x', content: 'x' });
+    assert.equal(result.success, false);
+    assert.match(result.output, /sandbox/i);
+    const empty = createScopedToolExecutor(base, { name: 'empty', tools: [] }, { sandbox });
+    assert.equal((await empty.execute('write_file', {})).success, false);
+    assert.equal(hostCalls, 0);
 });

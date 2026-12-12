@@ -143,7 +143,7 @@ function normalizeScopedArgs(toolName, args = {}, { projectRoot = null } = {}) {
 export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = null, sandbox = undefined } = {}) {
   const tools = Array.isArray(agent.tools) ? agent.tools : [];
   const allowed = new Set(tools.map(canonicalToolName).filter(Boolean));
-  if (!allowed.size) return baseExecutor;
+  if (!allowed.size && !sandbox) return baseExecutor;
 
   return {
     ...baseExecutor,
@@ -174,6 +174,11 @@ export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = nu
         if (canonical === 'search_code') {
           return runSearchInSandbox(args, sandbox, { signal: options.signal });
         }
+        return {
+          success: false,
+          output: `Tool '${toolName}' has no sandbox adapter and cannot run on the host for agent '${agent.name}'.`,
+          _tool: canonical,
+        };
       }
       return baseExecutor.execute.call(
         baseExecutor,
