@@ -21,6 +21,7 @@ import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
+import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
 
 const ORCHESTRATOR_FALLBACK_CARD = 'http://127.0.0.1:8777/.well-known/agent-card.json';
 const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7', '8'];
@@ -277,7 +278,7 @@ export async function runWorkbenchSession() {
     let code = 0;
     try {
         process.stdout.write(`\nWorkbench session — ${repos.length} repo(s), ${agents.workers.length + 1} agent(s).\n`);
-        process.stdout.write('Keys: 0-8 view · j/k prev/next · q quit · /help\n\n');
+        process.stdout.write('Keys: 0-8 switch views · j/k previous/next · q quit · /help for view names\n\n');
         renderSessionFrame(store, currentView, { cols, rows });
 
         for (;;) {
@@ -290,7 +291,7 @@ export async function runWorkbenchSession() {
 
             if (trimmed === '/quit' || trimmed === '/exit' || trimmed === 'quit' || trimmed === 'q' || trimmed === '\\q') break;
             if (trimmed === '/help' || trimmed === '?' || trimmed === 'h') {
-                process.stdout.write('Commands: 0-8=view · j=prev · k=next · q=quit · @repo <msg> · /help\n');
+                process.stdout.write(`${VIEW_HELP_LINES.join('\n')}\n`);
                 continue;
             }
 

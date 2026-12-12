@@ -1,6 +1,7 @@
 import { colorEnabled, paint, stripAnsi } from "../../lib/ansi.mjs";
 import { LOCAL_BADGE } from "../../lib/glyphs.mjs";
 import { renderFollowBadge } from "../../lib/follow.mjs";
+import { viewName } from '../../lib/view-labels.mjs';
 
 export function colClip(text, cols, fill = " ") {
   const lines = String(text).split("\n");
@@ -51,8 +52,9 @@ export function chromeLine(opts) {
   const cols = opts.cols ?? 80;
   const viewId = opts.viewId ?? "?";
   const follow = opts.followMode ? ` ${renderFollowBadge({ mode: opts.followMode })}` : "";
-  const right = `${follow} ${LOCAL_BADGE} [j/k nav] [0-8 views]`;
-  const left = ` bahulam-tui :: V${viewId}${opts.viewTitle ?? ""}`;
+  const right = `${follow} ${LOCAL_BADGE} [0-8 switch] [j/k navigate]`;
+  const failure = String(opts.viewTitle ?? '').includes('fail-fast') ? ' · Failed' : '';
+  const left = ` bahulam-tui :: ${viewName(viewId)}${failure}`;
   const pad = Math.max(1, cols - left.length - right.length);
   return colClip(left + " ".repeat(pad) + right, cols).join("");
 }

@@ -5,6 +5,7 @@ import { createStore } from '../../tui/lib/store.mjs';
 import { renderView, formatUsageMeter } from '../../tui/index.mjs';
 import { summarizeA2AResult } from '../../tools/remote-trigger.mjs';
 import { feedRegEvents, applyTurn, shiftView, extractAnswer } from '../session.mjs';
+import { VIEW_NAMES, VIEW_HELP_LINES } from '../../tui/lib/view-labels.mjs';
 
 const REPOS = [
   { name: 'csv-tools', hash: 'f0fd66770d28cb41' },
@@ -16,6 +17,16 @@ const REGISTRY = [
   { id: 'repo-f0fd', kind: 'repository', agent_slug: 'worker', agent_card_url: 'http://127.0.0.1:38679/card', project_hash: 'f0fd66770d28cb41', project_root: '/x/csv-tools', root_kind: 'repository', access: 'read-write' },
   { id: 'repo-72a7', kind: 'repository', agent_slug: 'worker', agent_card_url: 'http://127.0.0.1:27861/card', project_hash: '72a750f50db1dbf1', project_root: '/x/notes-api', root_kind: 'repository', access: 'read-write' },
 ];
+
+test('view headers and help use descriptive names while preserving numeric shortcuts', () => {
+  const store = createStore();
+  for (const [key, title] of Object.entries(VIEW_NAMES)) {
+    const header = renderView(key, store, { cols: 100, rows: 30, ansi: false })[0];
+    assert.match(header, new RegExp(title));
+    assert.doesNotMatch(header, /:: V[0-8]/);
+    assert.ok(VIEW_HELP_LINES.some(line => line.includes(`${key} ${title}`)));
+  }
+});
 
 test('feedRegEvents keys workers by repo name (no collision)', () => {
   const store = createStore();

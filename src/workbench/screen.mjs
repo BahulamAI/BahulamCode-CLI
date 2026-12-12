@@ -1,10 +1,6 @@
 /** The persistent, alternate-screen Ink shell for an interactive Workbench session. */
 import { renderView, formatUsageMeter, detectInk } from '../tui/index.mjs';
-
-const TITLES = {
-    '0': 'Setup', '1': 'Initialization', '2': 'Topology', '3': 'Run',
-    '4': 'Call Detail', '5': 'Agent Detail', '6': 'Event Log', '7': 'Result', '8': 'Plain Log',
-};
+import { VIEW_NAMES, VIEW_HELP_LINES, viewName } from '../tui/lib/view-labels.mjs';
 
 export function canUseWorkbenchScreen({ stdin = process.stdin, stdout = process.stdout, env = process.env } = {}) {
     return Boolean(stdin.isTTY && stdout.isTTY && env.TERM !== 'dumb' && env.NO_COLOR !== '1');
@@ -28,6 +24,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         const [status, setStatus] = React.useState('ready');
         const [scroll, setScroll] = React.useState(0);
         const [busy, setBusy] = React.useState(false);
+        const [showHelp, setShowHelp] = React.useState(false);
         const inputRef = React.useRef('');
         const busyRef = React.useRef(false);
         const viewRef = React.useRef('3');
@@ -39,7 +36,9 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         const paneRows = Math.max(1, rows - 12);
         const innerWidth = Math.max(20, columns - 4);
         // Views keep their own legacy chrome on line one; the shell supplies chrome instead.
-        const content = renderView(view, store, { cols: innerWidth, rows: 10000, ansi: false, shell: true, keepOpenUntilQ: false }).slice(1);
+        const content = showHelp
+            ? [...VIEW_HELP_LINES]
+            : renderView(view, store, { cols: innerWidth, rows: 10000, ansi: false, shell: true, keepOpenUntilQ: false }).slice(1);
         const visibleRows = content.length > paneRows ? Math.max(1, paneRows - 1) : paneRows;
         const maxScroll = Math.max(0, content.length - visibleRows);
         const offset = Math.min(scroll, maxScroll);
@@ -57,17 +56,21 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
             if (!line) return;
             if (line === '/quit' || line === '/exit' || line === 'quit' || line === 'q' || line === '\\q') return close();
             if (line === '/help' || line === '?' || line === 'h') {
-                setStatus('0–8 views · j/k navigate · ↑/↓ scroll · @repo <message> · /quit');
+                setShowHelp(true);
+                setScroll(0);
+                setStatus('help · 0–8 switch views · j/k navigate · q quit');
                 return;
             }
             if (/^[0-8]$/.test(line)) {
+                setShowHelp(false);
                 viewRef.current = line;
                 setView(line);
                 setScroll(0);
                 return;
             }
             if (line === 'j' || line === 'k') {
-                const order = Object.keys(TITLES);
+                setShowHelp(false);
+                const order = Object.keys(VIEW_NAMES);
                 const index = order.indexOf(viewRef.current);
                 const next = order[(index + (line === 'j' ? -1 : 1) + order.length) % order.length];
                 viewRef.current = next;
@@ -80,6 +83,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
                 return;
             }
             busyRef.current = true;
+            setShowHelp(false);
             setBusy(true);
             setStatus('thinking…');
             const controller = new AbortController();
@@ -129,7 +133,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
 
         return React.createElement(Ink.Box, { flexDirection: 'column', width: columns, height: rows },
             React.createElement(Ink.Box, { borderStyle: 'round', height: 3, width: columns, paddingX: 1 },
-                React.createElement(Ink.Text, { bold: true, wrap: 'truncate-end' }, `bahulam-tui :: V${view} ${TITLES[view]}  [LOCAL · IN-MEM]  [j/k nav] [0–8 views]`)),
+                React.createElement(Ink.Text, { bold: true, wrap: 'truncate-end' }, `bahulam-tui :: ${showHelp ? 'Help' : viewName(view)}  [LOCAL · IN-MEM]  [0–8 switch] [j/k navigate]`)),
             React.createElement(Ink.Box, { borderStyle: 'round', flexDirection: 'column', height: rows - 10, width: columns, paddingX: 1 },
                 ...visible.map((line, index) => React.createElement(Ink.Text, { key: `${offset}-${index}`, wrap: 'truncate-end' }, line)),
                 maxScroll > 0 ? React.createElement(Ink.Text, { dimColor: true }, `↑/↓ ${offset + 1}–${Math.min(offset + visibleRows, content.length)}/${content.length}`) : null),
