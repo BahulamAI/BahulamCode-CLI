@@ -108,6 +108,11 @@ Rules:
 const TOOL_ALIASES = new Map([
   ['bash', 'shell'],
   ['shell_command', 'shell'],
+  // Workbench repository agents are scaffolded (factory/setup.mjs) with a
+  // `run_command` tool; map it to the real `shell` tool so the scoped executor
+  // actually permits/enforces it instead of leaving the worker with a phantom,
+  // never-callable command tool.
+  ['run_command', 'shell'],
   ['read', 'read_file'],
   ['write', 'write_file'],
   ['edit', 'edit_file'],
