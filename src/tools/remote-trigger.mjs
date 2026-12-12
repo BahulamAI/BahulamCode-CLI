@@ -54,7 +54,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls });
         }
 
         try {
@@ -99,7 +99,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -168,6 +168,9 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         const summary = summarizeA2AResult(result, TaskState);
         if (summary.usage) {
             try { onUsage?.(summary.usage); } catch { /* usage observer must never fail the reply */ }
+        }
+        if (summary.toolCalls !== null) {
+            try { onToolCalls?.(summary.toolCalls); } catch { /* observer must never fail the reply */ }
         }
         // GAP-09: D_a2a_message for the worker's response.
         publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
@@ -254,12 +257,22 @@ export function summarizeA2AResult(result, TaskState) {
     const id = task?.id || task?.taskId;
     const label = TaskState[state]?.replace('TASK_STATE_', '').toLowerCase();
     const usage = extractUsageMetadata(task, result);
+    const toolCalls = extractToolCalls(task, result);
     if (state === TaskState.TASK_STATE_FAILED || state === TaskState.TASK_STATE_CANCELED || state === TaskState.TASK_STATE_REJECTED) {
-        return { text: `A2A error: task ${id || 'unknown'} ${label}${output ? `: ${output}` : '.'}`, usage };
+        return { text: `A2A error: task ${id || 'unknown'} ${label}${output ? `: ${output}` : '.'}`, usage, toolCalls };
     }
-    if (output) return { text: `${id ? `A2A task ${id}${label ? ` (${label})` : ''}:\n` : ''}${output}`, usage };
-    if (state) return { text: `A2A task ${id || ''} finished with state ${state}; no text artifact was returned.`.trim(), usage };
-    return { text: JSON.stringify(result, null, 2), usage };
+    if (output) return { text: `${id ? `A2A task ${id}${label ? ` (${label})` : ''}:\n` : ''}${output}`, usage, toolCalls };
+    if (state) return { text: `A2A task ${id || ''} finished with state ${state}; no text artifact was returned.`.trim(), usage, toolCalls };
+    return { text: JSON.stringify(result, null, 2), usage, toolCalls };
+}
+
+function extractToolCalls(task, result) {
+    const candidates = [...(task?.artifacts || []).map(artifact => artifact?.metadata?.tool_calls),
+        task?.metadata?.tool_calls, result?.message?.metadata?.tool_calls, result?.metadata?.tool_calls];
+    for (const value of candidates) {
+        if (Number.isSafeInteger(value) && value >= 0) return value;
+    }
+    return null;
 }
 
 /** Pull the accumulated model usage off the A2A artifact/task metadata. */

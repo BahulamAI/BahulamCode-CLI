@@ -140,6 +140,12 @@ export function apply(store, event) {
     }
     case KIND.RUN:
       store.run = event;
+      if (event.worker_slug && Number.isSafeInteger(event.tool_calls) && event.tool_calls > 0) {
+        const agent = store.agents.get(event.worker_slug) ?? { slug: event.worker_slug };
+        const stats = agent.stats ?? (agent.stats = { sent: 0, recv: 0, calls: 0, installs: 0, ooms: 0 });
+        stats.calls += event.tool_calls;
+        store.agents.set(event.worker_slug, agent);
+      }
       break;
     case KIND.CONTRACT:
       store.contract = event;

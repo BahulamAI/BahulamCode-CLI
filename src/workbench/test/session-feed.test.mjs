@@ -102,7 +102,7 @@ test('summarizeA2AResult preserves artifact metadata.usage across the A2A hop', 
         artifactId: 'a1',
         name: 'Result',
         parts: [{ content: { $case: 'text', value: 'hi' }, mediaType: 'text/plain' }],
-        metadata: { usage },
+        metadata: { usage, tool_calls: 3 },
         extensions: [],
       }],
     },
@@ -110,6 +110,7 @@ test('summarizeA2AResult preserves artifact metadata.usage across the A2A hop', 
   const summary = summarizeA2AResult(result, TaskState);
   assert.match(summary.text, /hi/);
   assert.deepEqual(summary.usage, usage);
+  assert.equal(summary.toolCalls, 3);
 });
 
 test('summarizeA2AResult returns null usage when nothing was attached', () => {
@@ -123,6 +124,18 @@ test('summarizeA2AResult returns null usage when nothing was attached', () => {
   const summary = summarizeA2AResult(result, TaskState);
   assert.match(summary.text, /ok/);
   assert.equal(summary.usage, null);
+  assert.equal(summary.toolCalls, null);
+});
+
+test('reported worker tool calls reach V3 and cumulative per-agent stats', () => {
+  const store = createStore();
+  feedRegEvents(store, REGISTRY, REPOS);
+  applyTurn(store, { task: 'list files', answer: 'listed', repoName: 'csv-tools', toolCalls: 2 });
+  assert.equal(store.agents.get('csv-tools').stats.calls, 2);
+  assert.match(renderView('3', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /calls=2/);
+  applyTurn(store, { task: 'read file', answer: 'read', repoName: 'csv-tools', toolCalls: 3 });
+  assert.equal(store.agents.get('csv-tools').stats.calls, 5);
+  assert.match(renderView('7', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /csv-tools\s+SENT 0 RCV 0 CALLS 5/);
 });
 
 test('applyTurn persists usage on the run record', () => {

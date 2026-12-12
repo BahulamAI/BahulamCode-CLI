@@ -106,7 +106,7 @@ export function extractAnswer(result) {
  * Synthesize a completed NL turn into the store: USER + A2A request/response
  * + I_run, so V3 (run flow) and V7 (result) render the message's orchestration.
  */
-export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null }) {
+export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null, toolCalls = 0 }) {
     const messageId = randomUUID();
     const ts = nowIso();
     apply(store, { kind: KIND.USER, text: task, source: 'session', ts });
@@ -120,6 +120,8 @@ export function applyTurn(store, { task, answer, repoName, terminalReason = 'suc
         task_summary: repoName ? `${repoName}: ${task}` : task,
         session_answer: answer,
         ...(usage ? { usage } : {}),
+        tool_calls: toolCalls,
+        worker_slug: repoName,
         ts,
     });
     return messageId;
@@ -228,17 +230,19 @@ export async function runWorkbenchSession() {
         const repoName = repos.find((r) => r.hash === worker.project_hash)?.name ?? worker.id;
         onStatus(`${repoName}: delegating via orchestrator…`);
         let lastUsage = null;
+        let lastToolCalls = 0;
         const result = await RemoteTriggerTool.call({
             endpoint: orchestrator.agent_card_url,
             task,
             protocol: 'a2a',
             delegateTo: worker.id,
             onUsage: (usage) => { lastUsage = usage; },
+            onToolCalls: (count) => { lastToolCalls = count; },
         });
         const raw = String(result).trim();
         const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
         const answer = failed ? raw : extractAnswer(result);
-        applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage });
+        applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage, toolCalls: lastToolCalls });
         return true;
     };
 

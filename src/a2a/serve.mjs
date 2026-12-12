@@ -95,6 +95,7 @@ let observe = () => {};
             let executionError = null;
             let failureKind = null;
             const modelUsage = { input_tokens: 0, output_tokens: 0, cost_usd: 0, model: null };
+            let toolCalls = 0;
             const targetWorkerId = shortIdentifier(publicMetadata.workbenchWorkerId);
             const parentTaskId = shortIdentifier(publicMetadata.workbenchParentTaskId);
             const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, ...fields });
@@ -107,16 +108,16 @@ let observe = () => {};
 
             // Every A2A streaming turn begins with a task snapshot (submitted).
             events.submit(workbenchDispatchRef === undefined ? userMessage : { ...userMessage, metadata: publicMetadata });
-            const finish = async (ok, output, usage) => {
+            const finish = async (ok, output, usage, reportedToolCalls = toolCalls) => {
                 if (attempt) {
                     try { await managed.record(attempt, ok ? 'completed' : 'failed'); }
                     catch (error) {
-                        const artifactId = events.done(false, error.message, usage);
+                        const artifactId = events.done(false, error.message, usage, reportedToolCalls);
                         trace('task.failed', { reason: 'event_not_acknowledged', hasArtifact: Boolean(artifactId), artifactId });
                         return;
                     }
                 }
-                const artifactId = events.done(ok, output, usage);
+                const artifactId = events.done(ok, output, usage, reportedToolCalls);
                 trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
@@ -141,13 +142,15 @@ let observe = () => {};
                     trace('handoff.sent', { targetWorkerId: worker.id });
                     let receipt;
                     let delegatedUsage = null;
+                    let delegatedToolCalls = 0;
                     const output = await RemoteTriggerTool.call({ endpoint: worker.agent_card_url, task: instruction, protocol: 'a2a', operation,
-                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; }, onUsage: usage => { delegatedUsage = usage; } });
+                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; }, onUsage: usage => { delegatedUsage = usage; },
+                        onToolCalls: count => { delegatedToolCalls = count; } });
                     check();
                     const ok = !output.startsWith('A2A error:');
                     trace(ok ? 'handoff.returned' : 'handoff.failed', { targetWorkerId: worker.id, ...receipt });
                     if (!ok) failureKind = 'handoff_failed';
-                    await finish(ok, output, delegatedUsage);
+                    await finish(ok, output, delegatedUsage, delegatedToolCalls);
                     return;
                 }
                 if (sandboxCompose || operation === 'sandbox-exec') {
@@ -205,6 +208,7 @@ let observe = () => {};
                     renderEvent: (event) => {
                         if (event.type === 'error') executionError = event.data?.message || 'Agent execution failed';
                         if (event.type === 'tool_call' || event.type === 'tool_done') {
+                            if (event.type === 'tool_call') toolCalls += 1;
                             const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer } = event.data || {};
                             const toolName = tool?.toLowerCase();
                             trace(event.type === 'tool_call' ? 'tool.started' : 'tool.finished', {
@@ -469,7 +473,7 @@ function serverEvents(eventBus, taskId, contextId) {
                 }));
             }
         },
-        done(ok, output, usage) {
+        done(ok, output, usage, toolCalls = 0) {
             const artifactId = output ? crypto.randomUUID() : undefined;
             if (output) {
                 eventBus.publish(AgentEvent.artifactUpdate({
@@ -479,7 +483,7 @@ function serverEvents(eventBus, taskId, contextId) {
                         name: 'Result',
                         description: 'Agent result',
                         parts: [{ content: { $case: 'text', value: output }, metadata: undefined, filename: '', mediaType: 'text/plain' }],
-                        metadata: usage ? { usage } : undefined,
+                        metadata: { ...(usage ? { usage } : {}), tool_calls: toolCalls },
                         extensions: [],
                     },
                     lastChunk: true,
