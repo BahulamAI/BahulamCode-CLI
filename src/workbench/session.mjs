@@ -215,7 +215,7 @@ export async function runWorkbenchSession() {
     // ── 4. Feed registry rows into the store so V2 Topology has agents ──────
     feedRegEvents(store, registry, repos);
 
-    const delegate = async (trimmed, onStatus = () => {}) => {
+    const delegate = async (trimmed, onStatus = () => {}, signal = null) => {
         let worker = primaryWorker;
         let task = trimmed;
         const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);
@@ -240,7 +240,9 @@ export async function runWorkbenchSession() {
             delegateTo: worker.id,
             onUsage: (usage) => { lastUsage = usage; },
             onToolCalls: (count) => { lastToolCalls = count; },
+            signal,
         });
+        if (signal?.aborted) return false;
         const raw = String(result).trim();
         const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
         const answer = failed ? raw : extractAnswer(result);

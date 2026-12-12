@@ -54,7 +54,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, signal: input.signal });
         }
 
         try {
@@ -99,7 +99,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -112,6 +112,9 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
     }
 
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const messageId = randomUUID();
     const toAgent = registeredSlugFor(target, 'worker');
@@ -182,9 +185,10 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         }));
         return summary.text;
     } catch (err) {
-        return `A2A error: ${err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
+        return `A2A error: ${signal?.aborted ? 'canceled' : err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
     } finally {
         clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
     }
 }
 

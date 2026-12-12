@@ -31,6 +31,8 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         const inputRef = React.useRef('');
         const busyRef = React.useRef(false);
         const viewRef = React.useRef('3');
+        const turnController = React.useRef(null);
+        const turnPromise = React.useRef(null);
         rerender = () => setRevision(n => n + 1);
         const columns = Math.max(30, stdout.columns || 80);
         const rows = Math.max(12, stdout.rows || 24);
@@ -47,7 +49,8 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         const close = () => {
             if (closed) return;
             closed = true;
-            Promise.resolve(onClose?.()).finally(() => resolveClosed());
+            turnController.current?.abort();
+            Promise.resolve(turnPromise.current).catch(() => {}).then(() => onClose?.()).finally(() => resolveClosed());
         };
         const submit = async (raw) => {
             const line = raw.trim();
@@ -79,8 +82,13 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
             busyRef.current = true;
             setBusy(true);
             setStatus('thinking…');
+            const controller = new AbortController();
+            turnController.current = controller;
             try {
-                const handled = await onMessage(line, message => { setStatus(message); });
+                const pending = onMessage(line, message => { setStatus(message); }, controller.signal);
+                turnPromise.current = pending;
+                const handled = await pending;
+                if (controller.signal.aborted) return;
                 if (!handled) return;
                 viewRef.current = '7';
                 setView('7');
@@ -89,6 +97,8 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
             } catch (error) {
                 setStatus(`error: ${error.message}`);
             } finally {
+                turnController.current = null;
+                turnPromise.current = null;
                 busyRef.current = false;
                 setBusy(false);
                 setRevision(n => n + 1);
@@ -147,6 +157,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         close: async () => {
             if (closed) return;
             closed = true;
+            // The component's close path handles cancellation for user input.
             await onClose?.();
             resolveClosed();
         },
