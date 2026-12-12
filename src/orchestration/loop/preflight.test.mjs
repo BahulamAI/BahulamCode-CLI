@@ -37,18 +37,16 @@ test('probePort reports busy ports', async () => {
 test('preflightRun passes when all ports are free and forwards evidence', async () => {
   const free1 = await listen(0);
   const free2 = await listen(0);
-  const free3 = await listen(0);
-  const ports = [free1, free2, free3].map(s => s.address().port);
-  await Promise.all([free1, free2, free3].map(s => new Promise(resolve => s.close(resolve))));
-  const [portA, portB, portC] = ports;
+  const ports = [free1, free2].map(s => s.address().port);
+  await Promise.all([free1, free2].map(s => new Promise(resolve => s.close(resolve))));
+  const [portA, portC] = ports;
   const result = await preflightRun({
     projectRoot: '/tmp/preflight-project-x',
     orchestratorPort: portA,
-    opensandboxPort: portB,
     workerPort: portC,
   });
   assert.equal(result.ok, true);
-  assert.equal(result.checks.length, 3);
+  assert.equal(result.checks.length, 2);
   assert.ok(result.checks.every(check => check.free));
 });
 
@@ -132,11 +130,10 @@ test('preflightRun fails fast with diagnosis when a port is busy by a non-orphan
   }
 });
 
-test('requiredPorts covers 8777 / worker hashport / loopback 8090 defaults', () => {
+test('requiredPorts covers 8777 + worker hashport defaults', () => {
   const ports = requiredPorts({ projectRoot: '/tmp/x' });
-  assert.deepEqual(ports.map(p => p.role), ['orchestrator', 'worker', 'opensandbox']);
+  assert.deepEqual(ports.map(p => p.role), ['orchestrator', 'worker']);
   assert.equal(ports[0].port, 8777);
-  assert.equal(ports[2].port, 8090);
   assert.ok(ports.every(p => p.host === '127.0.0.1'));
 });
 

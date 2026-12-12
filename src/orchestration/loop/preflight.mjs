@@ -19,11 +19,14 @@ export function computeWorkerPort(projectRoot, base = DEFAULTS.workerPortBase, m
   return base + (Number.parseInt(String(hash).slice(0, 8), 16) % modulo);
 }
 
-export function requiredPorts({ projectRoot, orchestratorPort = DEFAULTS.orchestratorPort, opensandboxPort = DEFAULTS.opensandboxPort, workerPort = null }) {
+export function requiredPorts({ projectRoot, orchestratorPort = DEFAULTS.orchestratorPort, workerPort = null }) {
+  // Only the ports the run loop itself binds on the host. The workstation
+  // opensandbox is a persistent compose service reached over the compose
+  // network (opensandbox:8080), NOT a host port the run claims — so it must
+  // not be preflight-checked as "free".
   return [
     { role: 'orchestrator', port: orchestratorPort, host: '127.0.0.1' },
     { role: 'worker', port: workerPort ?? computeWorkerPort(projectRoot), host: '127.0.0.1' },
-    { role: 'opensandbox', port: opensandboxPort, host: '127.0.0.1' },
   ];
 }
 
@@ -111,7 +114,6 @@ function isServeOrphanCommand(command) {
 export async function preflightRun({
   projectRoot,
   orchestratorPort = DEFAULTS.orchestratorPort,
-  opensandboxPort = DEFAULTS.opensandboxPort,
   workerPort = null,
   autoRemediateOrphans = true,
   exec = run,
@@ -119,7 +121,7 @@ export async function preflightRun({
 }) {
   const checks = [];
   const orphans = [];
-  const ports = requiredPorts({ projectRoot, orchestratorPort, opensandboxPort, workerPort });
+  const ports = requiredPorts({ projectRoot, orchestratorPort, workerPort });
   for (const required of ports) {
     const probe = await probePort(required.port, required.host);
     let owner = null;

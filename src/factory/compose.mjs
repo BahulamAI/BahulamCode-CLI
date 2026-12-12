@@ -80,6 +80,20 @@ function openSandboxServiceText(buildContextPath) {
       retries: 10
       start_period: 10s
 
+  # Wrapper — the CLI-side sandbox execution entrypoint (run via: docker compose run wrapper).
+  # Reaches opensandbox over the compose network (opensandbox:8080); publishes no host port.
+  wrapper:
+    build:
+      context: ${context}
+    environment:
+      OPENSANDBOX_LOCAL_DOMAIN: "opensandbox:8080"
+      OPENSANDBOX_LOCAL_USE_SERVER_PROXY: "true"
+      WORKSPACE_PATH: "/tmp/opensandbox-workspace"
+    volumes:
+      - "/tmp/opensandbox-workspace:/tmp/opensandbox-workspace"
+    depends_on:
+      - opensandbox
+
 `;
 }
 
