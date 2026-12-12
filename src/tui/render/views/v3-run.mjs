@@ -178,8 +178,8 @@ function countsBar(store, opts) {
   const pass = results.filter((r) => r.status === "pass").length;
   const fail = results.filter((r) => r.status === "fail").length;
   const running = [...store.calls.values()].filter((c) => !c.result).length;
-  const reported = Number.isSafeInteger(store.run?.tool_calls) ? store.run.tool_calls : 0;
-  return `calls=${results.length + reported} pass=${pass} fail=${fail} running=${running} msgs=${store.messages.size}`;
+  const reported = countsSummary(store).total.calls;
+  return `calls=${Math.max(results.length, reported)} pass=${pass} fail=${fail} running=${running} msgs=${store.messages.size}`;
 }
 
 export const v3CollapseRule = "80x24: hide Call Preview -> WIP map to pill strip -> recovery strip capped 3 rows -> message flow gets full width (>=12 rows)";
