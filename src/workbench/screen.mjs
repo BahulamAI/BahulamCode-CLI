@@ -37,7 +37,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         const paneRows = Math.max(1, rows - 11);
         const innerWidth = Math.max(20, columns - 4);
         // Views keep their own legacy chrome on line one; the shell supplies chrome instead.
-        const content = renderView(view, store, { cols: innerWidth, rows: 10000, ansi: false, keepOpenUntilQ: false }).slice(1);
+        const content = renderView(view, store, { cols: innerWidth, rows: 10000, ansi: false, shell: true, keepOpenUntilQ: false }).slice(1);
         const visibleRows = content.length > paneRows ? Math.max(1, paneRows - 1) : paneRows;
         const maxScroll = Math.max(0, content.length - visibleRows);
         const offset = Math.min(scroll, maxScroll);

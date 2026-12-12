@@ -46,6 +46,19 @@ test('V7 renders the synthesized answer', () => {
   assert.match(text, /Hi/);
 });
 
+test('V7 preserves a long answer across wrapped lines for the scrollable session pane', () => {
+  const store = createStore();
+  const answer = 'alpha '.repeat(40) + '\n' + 'omega '.repeat(40);
+  applyTurn(store, { task: 'review', answer, repoName: 'csv-tools' });
+  const lines = renderView('7', store, { cols: 50, rows: 200, ansi: false, shell: true });
+  const displayed = lines.join('\n');
+  assert.match(displayed, /alpha/);
+  assert.match(displayed, /omega/);
+  assert.equal((displayed.match(/alpha/g) || []).length, 40);
+  assert.equal((displayed.match(/omega/g) || []).length, 40);
+  assert.doesNotMatch(displayed, /Cost \/ Model/);
+});
+
 test('V2 topology renders the three agents', () => {
   const store = createStore();
   feedRegEvents(store, REGISTRY, REPOS);

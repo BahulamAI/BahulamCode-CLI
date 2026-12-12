@@ -31,7 +31,7 @@ export function renderV7(store, opts = {}) {
     lines.push(`  ${cap(run?.task_summary ?? "(no run record)", wide ? 96 : 56)}`);
     if (run?.session_answer) {
       lines.push(" Answer");
-      lines.push(`  ${cap(String(run.session_answer), wide ? 96 : 56)}`);
+      lines.push(...wrapAnswer(String(run.session_answer), Math.max(10, (opts.cols ?? 120) - 4)));
     }
   } else {
     lines.push(" Failure Evidence");
@@ -52,7 +52,7 @@ export function renderV7(store, opts = {}) {
   }
 
   const usageMeter = formatUsageMeter(run?.usage);
-  if (usageMeter) {
+  if (usageMeter && !opts.shell) {
     lines.push("");
     lines.push(` Cost / Model  ${usageMeter}`);
   }
@@ -93,11 +93,30 @@ export function renderV7(store, opts = {}) {
   } else {
     lines.push(`  transcript  (not recorded)`);
   }
-  const retain = retentionUntilQ(store, opts)
-    ? `view stays open until q (TUI-Q1=B)`
-    : `auto-close`;
-  lines.push(`  ${retain}`);
+  if (!opts.shell) {
+    const retain = retentionUntilQ(store, opts)
+      ? `view stays open until q (TUI-Q1=B)`
+      : `auto-close`;
+    lines.push(`  ${retain}`);
+  }
   return constrain(lines, { cols: opts.cols ?? 120, rows, keepTail: rows <= 24 ? openKeepTail() : 0 });
+}
+
+/** Preserve every answer character while fitting the available pane width. */
+function wrapAnswer(answer, width) {
+  const lines = [];
+  for (const source of answer.split('\n')) {
+    if (!source) { lines.push('  '); continue; }
+    let rest = source;
+    while (rest.length > width) {
+      let cut = rest.lastIndexOf(' ', width);
+      if (cut < width / 2) cut = width;
+      lines.push(`  ${rest.slice(0, cut)}`);
+      rest = rest.slice(cut).replace(/^ /, '');
+    }
+    lines.push(`  ${rest}`);
+  }
+  return lines;
 }
 
 function openKeepTail() {
