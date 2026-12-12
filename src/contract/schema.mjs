@@ -99,6 +99,7 @@ export const SCHEMA = Object.freeze({
         image: { type: 'constant', value: 'python:3.11-slim', required: true },
         cpu: { type: 'string' },
         memory_mib: { type: 'integer', required: true },
+        state: { type: 'enum', values: ['provisioned', 'active', 'idle', 'destroyed'] },
       },
     },
     [RECORD_KINDS.F_RESULT]: {

@@ -83,11 +83,16 @@ export async function startGeneratedAgents({
     ];
     const probes = [];
     for (const proc of processes) {
-        const card = await probe(agentCardUrl({ host, port: proc.port }));
+        const url = agentCardUrl({ host, port: proc.port });
+        let card = await probe(url);
+        for (let attempt = 0; !card.ok && attempt < 12; attempt += 1) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            card = await probe(url);
+        }
         probes.push({ agent: proc.agent, pid: proc.pid, port: proc.port, httpStatus: card.httpStatus, ok: card.ok, error: card.error ?? null });
         if (!card.ok) {
             for (const other of processes) { try { other.child.kill('SIGINT'); } catch { /* already gone */ } }
-            throw new Error(`Agent card probe failed for ${proc.agent} on ${agentCardUrl({ host, port: proc.port })}: ${card.error}`);
+            throw new Error(`Agent card probe failed for ${proc.agent} on ${url}: ${card.error}`);
         }
     }
     return { processes, probes };

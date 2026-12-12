@@ -449,7 +449,7 @@ async function loadSandboxAdapter({ projectRoot, opts, state, logger }) {
       if (!state.manager) return { destroyed: 0, total: 0 };
       try {
         const result = state.manager.stopAll();
-        return { destroyed: result.destroyed, total: result.assignments + result.destroyed };
+        return { destroyed: result.destroyed, total: result.assignments };
       } catch (error) {
         return { destroyed: 0, total: 0, error: error.message };
       }
@@ -477,6 +477,7 @@ function makeServeAdapter({ teardown, state, projectRoot }) {
         const { processes } = await module.startGeneratedAgents({
           orchestratorPort: DEFAULTS.orchestratorPort,
           workerPort,
+          cwd: projectRoot,
           env: { ...process.env, BAHULAM_RUN_ID: runId },
         });
         for (const proc of processes) {

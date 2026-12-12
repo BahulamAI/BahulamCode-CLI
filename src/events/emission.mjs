@@ -159,8 +159,8 @@ export class EmissionCore {
     );
   }
 
-  sandbox({ ts, active_call_id, active_command_summary, active_since_ts, ttl_seconds = 600, image = 'python:3.11-slim', cpu, memory_mib }) {
-    const fields = { active_call_id, active_command_summary, active_since_ts, ttl_seconds, image, cpu, memory_mib };
+  sandbox({ ts, active_call_id, active_command_summary, active_since_ts, ttl_seconds = 600, image = 'python:3.11-slim', cpu, memory_mib, state }) {
+    const fields = { active_call_id, active_command_summary, active_since_ts, ttl_seconds, image, cpu: cpu === undefined ? undefined : String(cpu), memory_mib, state };
     for (const key of Object.keys(fields)) {
       if (fields[key] === undefined) delete fields[key];
     }

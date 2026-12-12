@@ -170,17 +170,20 @@ export class SessionSandboxManager {
     /** Destroy the agent's session sandbox at agent stop (Q4=B). */
     stop(agentId) {
         const id = String(agentId);
-        const existed = this._assignments.delete(id);
-        if (existed) {
-            this._destroyed += 1;
-            return { agentId: id, destroyed: true };
-        }
-        return { agentId: id, destroyed: false };
+        const assignment = this._assignments.get(id);
+        if (!assignment) return { agentId: id, destroyed: false };
+        this._publishDestroyed(assignment);
+        this._assignments.delete(id);
+        this._destroyed += 1;
+        return { agentId: id, destroyed: true };
     }
 
     /** Destroy every assigned session sandbox (AC-18 teardown counter). */
     stopAll() {
         const total = this._assignments.size;
+        for (const assignment of this._assignments.values()) {
+            this._publishDestroyed(assignment);
+        }
         for (const id of [...this._assignments.keys()]) {
             this._assignments.delete(id);
             this._destroyed += 1;
@@ -210,6 +213,23 @@ export class SessionSandboxManager {
             image: assignment.image,
             cpu: assignment.cpu,
             memory_mib: assignment.memoryMib,
+            state: assignment.activeCallId ? 'active' : (assignment.sandboxId ? 'idle' : 'provisioned'),
+        });
+    }
+
+    _publishDestroyed(assignment) {
+        publishRecord(RECORDS.E_SANDBOX, {
+            agent_id: assignment.agentId,
+            agent_slug: assignment.agentSlug,
+            sandbox_id: assignment.sandboxId,
+            active_call_id: null,
+            active_command_summary: null,
+            active_since_ts: null,
+            ttl_seconds: Math.round(this.ttlMs / 1000),
+            image: assignment.image,
+            cpu: assignment.cpu,
+            memory_mib: assignment.memoryMib,
+            state: 'destroyed',
         });
     }
 }
