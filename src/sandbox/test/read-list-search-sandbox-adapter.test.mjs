@@ -45,19 +45,37 @@ test('runReadInSandbox: full read -> cat <rel>', async () => {
     assert.equal(r.success, true);
     assert.equal(r.output, 'line1\nline2');
     assert.equal(r._tool, 'read_file');
-    assert.equal(received().command, "cat 'stats.mjs'");
+    assert.equal(received().command, "cat './stats.mjs'");
 });
 
 test('runReadInSandbox: start+end -> sed range', async () => {
     const { fn, received } = stubRun();
     await runReadInSandbox({ file_path: '/repo/stats.mjs', start_line: 2, end_line: 4 }, SANDBOX, { runSandboxCommand: fn });
-    assert.equal(received().command, "sed -n '2,4p' 'stats.mjs'");
+    assert.equal(received().command, "sed -n '2,4p' './stats.mjs'");
 });
 
 test('runReadInSandbox: start only -> tail -n +N', async () => {
     const { fn, received } = stubRun();
     await runReadInSandbox({ file_path: '/repo/stats.mjs', start_line: 3 }, SANDBOX, { runSandboxCommand: fn });
-    assert.equal(received().command, "tail -n +3 'stats.mjs'");
+    assert.equal(received().command, "tail -n +3 './stats.mjs'");
+});
+
+test('runReadInSandbox: ranges starting at line one honor end and limit', async () => {
+    const { fn, received } = stubRun();
+    await runReadInSandbox({ file_path: 'stats.mjs', start_line: 1, end_line: 3 }, SANDBOX, { runSandboxCommand: fn });
+    assert.equal(received().command, "sed -n '1,3p' './stats.mjs'");
+    await runReadInSandbox({ file_path: 'stats.mjs', limit: 2 }, SANDBOX, { runSandboxCommand: fn });
+    assert.equal(received().command, "sed -n '1,2p' './stats.mjs'");
+});
+
+test('read, list and search treat dash-prefixed names as paths', async () => {
+    const { fn, received } = stubRun();
+    await runReadInSandbox({ file_path: '-secret' }, SANDBOX, { runSandboxCommand: fn });
+    assert.equal(received().command, "cat './-secret'");
+    await runListInSandbox({ path: '-dir' }, SANDBOX, { runSandboxCommand: fn });
+    assert.match(received().command, /^find '\.\/-dir' /);
+    await runSearchInSandbox({ pattern: '-needle', path: '-dir' }, SANDBOX, { runSandboxCommand: fn });
+    assert.match(received().command, /^grep -rnE -- '-needle' '\.\/-dir' /);
 });
 
 test('runReadInSandbox: outside repo -> error, no sandbox call', async () => {
@@ -95,7 +113,7 @@ test('runSearchInSandbox: grep command + maps matches', async () => {
     const { fn, received } = stubRun({ out: 'stats.mjs:2:const file' });
     const r = await runSearchInSandbox({ pattern: 'readFileSync', path: '/repo' }, SANDBOX, { runSandboxCommand: fn });
     assert.equal(r.success, true);
-    assert.match(received().command, /^grep -rnE 'readFileSync' '\.' /);
+    assert.match(received().command, /^grep -rnE -- 'readFileSync' '\.' /);
 });
 
 test('runSearchInSandbox: no pattern -> error', async () => {

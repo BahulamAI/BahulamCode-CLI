@@ -100,6 +100,10 @@ export function toRepoRelative(p, repoRoot) {
     return rel;
 }
 
+function sandboxPath(rel) {
+    return quoteShell(rel === '.' ? '.' : `./${rel}`);
+}
+
 /** Run a read-only shell command in the sandbox and map evidence -> tool result. */
 async function runSandboxReadCommand(command, sandbox, deps, toolName) {
     const runSandbox = deps.runSandboxCommand || _runSandboxCommand;
@@ -128,21 +132,22 @@ export async function runReadInSandbox(args, sandbox, deps = {}) {
     const rel = toRepoRelative(filePath, sandbox.cwd);
     if (rel === null) return { success: false, output: `Error: File not found (outside repository): ${filePath}`, _tool: 'read_file' };
 
-    const start = Number(args?.start_line ?? args?.offset ?? 0);
+    const start = Number(args?.start_line ?? args?.offset ?? 1);
     const end = Number(args?.end_line ?? 0);
     const limit = Number(args?.limit ?? 0);
+    if (![start, end, limit].every(Number.isSafeInteger) || start < 1 || end < 0 || limit < 0 || (end > 0 && end < start)) {
+        return { success: false, output: 'Error: invalid line range', _tool: 'read_file' };
+    }
 
     let command;
-    if (Number.isInteger(start) && start > 1) {
-        if (Number.isInteger(end) && end >= start) {
-            command = `sed -n '${start},${end}p' ${quoteShell(rel)}`;
-        } else if (Number.isInteger(limit) && limit > 0) {
-            command = `sed -n '${start},${start + limit - 1}p' ${quoteShell(rel)}`;
-        } else {
-            command = `tail -n +${start} ${quoteShell(rel)}`;
-        }
+    if (end > 0 || limit > 0) {
+        const last = end > 0 ? end : start + limit - 1;
+        if (!Number.isSafeInteger(last)) return { success: false, output: 'Error: invalid line range', _tool: 'read_file' };
+        command = `sed -n '${start},${last}p' ${sandboxPath(rel)}`;
+    } else if (start > 1) {
+        command = `tail -n +${start} ${sandboxPath(rel)}`;
     } else {
-        command = `cat ${quoteShell(rel)}`;
+        command = `cat ${sandboxPath(rel)}`;
     }
 
     const result = await runSandboxReadCommand(command, sandbox, deps, 'read_file');
@@ -157,7 +162,7 @@ export async function runListInSandbox(args, sandbox, deps = {}) {
     const dir = String(args?.path || '.').trim() || '.';
     const rel = toRepoRelative(dir, sandbox.cwd);
     if (rel === null) return { success: false, output: `Error: Directory not found: ${dir}`, _tool: 'list_files' };
-    const command = `find ${quoteShell(rel)} -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | head -300`;
+    const command = `find ${sandboxPath(rel)} -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | head -300`;
     const result = await runSandboxReadCommand(command, sandbox, deps, 'list_files');
     if (result.success && result.output === '(no output)') result.output = 'No matches found.';
     return result;
@@ -170,7 +175,7 @@ export async function runSearchInSandbox(args, sandbox, deps = {}) {
     const dir = String(args?.path || '.').trim() || '.';
     const rel = toRepoRelative(dir, sandbox.cwd);
     if (rel === null) return { success: false, output: `Error: path not found: ${dir}`, _tool: 'search_code' };
-    const command = `grep -rnE ${quoteShell(pattern)} ${quoteShell(rel)} 2>/dev/null | head -300`;
+    const command = `grep -rnE -- ${quoteShell(pattern)} ${sandboxPath(rel)} 2>/dev/null | head -300`;
     const result = await runSandboxReadCommand(command, sandbox, deps, 'search_code');
     if (result.success && result.output === '(no output)') result.output = 'No matches found.';
     return result;
