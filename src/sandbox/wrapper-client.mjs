@@ -225,6 +225,7 @@ export class PersistentWrapperSession {
     #stderrRest = '';
     #current = null;   // { onChunk, resolve, reject, noise:[] }
     #settled = false;
+    #starting = null;
 
     constructor({ composeFile, archive, env = process.env, spawnFactory = spawn, deadlineMs = WRAPPER_DEADLINE_MS }) {
         this.composeFile = composeFile;
@@ -237,10 +238,17 @@ export class PersistentWrapperSession {
     /** Spawn `workbench.py --serve` and upload the repo archive (framed). */
     start() {
         return new Promise((resolve, reject) => {
-            const child = this.spawnFactory('docker', [
+            const timer = setTimeout(() => {
+                this.#abortAll(new WrapperTimeoutError());
+                this.close();
+            }, WRAPPER_DEADLINE_MS);
+            this.#starting = { resolve, reject, timer };
+            let child;
+            try { child = this.spawnFactory('docker', [
                 'compose', '-f', this.composeFile, 'run', '--rm', '-T', '--no-deps',
                 'wrapper', 'python', '-m', 'opensandbox_wrapper.workbench', '--serve',
-            ], { windowsHide: true, env: { ...this.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+            ], { windowsHide: true, env: { ...this.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] }); }
+            catch (error) { this.#abortAll(error); return; }
             this.#child = child;
             child.stdin.on('error', () => {});
             child.stdout.on('data', chunk => this.#feed(chunk, 'stdout'));
@@ -254,11 +262,10 @@ export class PersistentWrapperSession {
                 child.stdin.write(lenBuf);
                 child.stdin.write(this.archive);
             } catch (error) {
-                this.#settled = true;
-                reject(error);
+                this.#abortAll(error);
+                this.close();
                 return;
             }
-            resolve(this);
         });
     }
 
@@ -294,7 +301,7 @@ export class PersistentWrapperSession {
 
     /** Tear down the persistent wrapper (sandbox destroyed on stdin EOF). */
     close() {
-        if (!this.#child || this.#settled) return;
+        if (!this.#child) return;
         this.#settled = true;
         const child = this.#child;
         this.#child = null;
@@ -325,7 +332,20 @@ export class PersistentWrapperSession {
 
     #line(line, channel) {
         const cur = this.#current;
-        if (!cur) return;
+        if (!cur) {
+            if (channel === 'stdout' && this.#starting) {
+                try {
+                    const ready = JSON.parse(line);
+                    if (ready?.kind === 'wrapper_ready' && typeof ready.sandbox_id === 'string' && ready.sandbox_id) {
+                        const start = this.#starting;
+                        this.#starting = null;
+                        clearTimeout(start.timer);
+                        start.resolve(this);
+                    }
+                } catch { /* startup diagnostics are not protocol replies */ }
+            }
+            return;
+        }
         const chunk = parseChunkEnvelope(line);
         if (chunk) {
             if (typeof cur.onChunk === 'function') { try { cur.onChunk(chunk); } catch { /* display-side */ } }
@@ -360,6 +380,12 @@ export class PersistentWrapperSession {
 
     #abortAll(error) {
         this.#settled = true;
+        const start = this.#starting;
+        if (start) {
+            this.#starting = null;
+            clearTimeout(start.timer);
+            start.reject(error);
+        }
         const cur = this.#current;
         if (cur) this.#resolveCurrentError(error);
     }
@@ -376,6 +402,13 @@ export class PersistentWrapperSession {
     #onClose() {
         const wasSettled = this.#settled;
         this.#settled = true;
+        this.#child = null;
+        if (this.#starting) {
+            const start = this.#starting;
+            this.#starting = null;
+            clearTimeout(start.timer);
+            start.reject(new WrapperUnavailableError());
+        }
         if (this.#current && !wasSettled) this.#resolveCurrentError(new WrapperUnavailableError());
     }
 }

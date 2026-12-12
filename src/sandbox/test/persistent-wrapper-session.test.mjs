@@ -5,12 +5,13 @@ import { PassThrough } from 'node:stream';
 import { PersistentWrapperSession } from '../wrapper-client.mjs';
 import { SessionSandboxManager } from '../sandbox-manager.mjs';
 
-function makeChild() {
+function makeChild({ ready = true } = {}) {
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.kill = () => {};
+    if (ready) setImmediate(() => child.stdout.write('{"kind":"wrapper_ready","sandbox_id":"test"}\n'));
     return child;
 }
 
@@ -46,6 +47,14 @@ test('start() tolerates a null spawnFactory (manager passes spawnFactory ?? null
         spawnFactory: null,
     });
     assert.equal(typeof session.spawnFactory, 'function');
+});
+
+test('start rejects when an older wrapper closes before ready', async () => {
+    const child = makeChild({ ready: false });
+    const session = new PersistentWrapperSession({ composeFile: '/tmp/dc.yml', archive: Buffer.from('x'), spawnFactory: () => child });
+    const pending = session.start();
+    setImmediate(() => child.emit('close', 2));
+    await assert.rejects(pending, /unavailable/);
 });
 
 test('exec() writes a JSON command record and resolves on the final response', async () => {
