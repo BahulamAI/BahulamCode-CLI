@@ -249,6 +249,12 @@ async function main() {
   }
 
   if (subcommand === 'workbench') {
+    if (subcommandArgs[0] === 'discover') {
+      const { runWorkbenchDiscover } = await import('../workbench/discover.mjs');
+      const code = await runWorkbenchDiscover(subcommandArgs.slice(1));
+      if (typeof code === 'number') process.exit(code || 0);
+      return;
+    }
     if (subcommandArgs[0] === 'logs') {
       const { printWorkbenchLogs } = await import('../factory/workbench-logs.mjs');
       printWorkbenchLogs(subcommandArgs.slice(1));
@@ -296,7 +302,7 @@ async function main() {
       return;
     }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
       process.exitCode = 2;
       return;
     }
