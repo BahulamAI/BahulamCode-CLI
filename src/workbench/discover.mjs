@@ -229,7 +229,7 @@ export async function startWorkbenchAgents(repos, {
             port,
             host,
             cwd: repo.root,
-            args: extraArgs,
+            args: [...extraArgs, '--sandbox-compose', path.join(repo.root, 'docker-compose.yml')],
             env,
             log,
         });
