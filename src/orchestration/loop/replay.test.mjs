@@ -49,6 +49,24 @@ test('replay of a missing transcript exits 2', async () => {
   assert.equal(code, 2);
 });
 
+test('replay resolves the relative artifact path printed by run', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-replay-home-'));
+  const oldHome = process.env.BAHULAM_HOME;
+  const runDir = path.join(home, 'runs', 'r1');
+  fs.mkdirSync(runDir, { recursive: true });
+  fs.writeFileSync(path.join(runDir, 'transcript.jsonl'), [USER, STARTED, F, I, K].map(event => JSON.stringify(event)).join('\n') + '\n');
+  process.env.BAHULAM_HOME = home;
+  const out = [];
+  const io = { isTTY: false, out: { write: text => out.push(String(text)) }, err: { write() {} } };
+  try {
+    assert.equal(await replayVerb(['.bahulam/runs/r1/transcript.jsonl', '--plain', '--json'], io), 0);
+    assert.equal(JSON.parse(out.at(-1)).transcript_path, path.join(runDir, 'transcript.jsonl'));
+  } finally {
+    if (oldHome === undefined) delete process.env.BAHULAM_HOME;
+    else process.env.BAHULAM_HOME = oldHome;
+  }
+});
+
 test('replay detects a dropped event (mutated transcript) under strict; --no-strict recovers', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-replay-mut-'));
   const transcriptPath = path.join(tmp, 'transcript.jsonl');

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readTranscriptFile, parseTranscriptLines, sameEventSequence, bytesOfEvents } from './transcript.mjs';
 import { resolveShardModule } from './adapters.mjs';
 import { LOOP_STAGES } from './lifecycle.mjs';
+import { runsRootDir } from '../../contract/runs-dir.mjs';
 
 export { readTranscriptFile, parseTranscriptLines, sameEventSequence };
 
@@ -55,7 +56,14 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
     io.err.write('replay: missing transcript path\n');
     return 2;
   }
-  const absolute = path.resolve(opts.transcriptPath);
+  let absolute = path.resolve(opts.transcriptPath);
+  // Run records print the artifact convention path `.bahulam/runs/...` even
+  // when BAHULAM_HOME points elsewhere. Accept that printed path verbatim.
+  if (!fs.existsSync(absolute) && opts.transcriptPath.startsWith('.bahulam/runs/')) {
+    const root = path.resolve(runsRootDir());
+    const candidate = path.resolve(root, opts.transcriptPath.slice('.bahulam/runs/'.length));
+    if (candidate.startsWith(root + path.sep)) absolute = candidate;
+  }
   if (!fs.existsSync(absolute)) {
     io.err.write(`replay: transcript not found: ${absolute}\n`);
     return 2;
