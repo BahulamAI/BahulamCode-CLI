@@ -73,6 +73,8 @@ test('V2 topology renders the three agents', () => {
   assert.match(text, /orchestrator/);
   assert.match(text, /csv-tools/);
   assert.match(text, /notes-api/);
+  assert.match(text, /orchestrator → csv-tools/);
+  assert.match(text, /orchestrator → notes-api/);
 });
 
 test('shiftView cycles 0..8 in both directions', () => {
@@ -146,7 +148,9 @@ test('reported worker tool calls reach V3 and cumulative per-agent stats', () =>
   feedRegEvents(store, REGISTRY, REPOS);
   applyTurn(store, { task: 'list files', answer: 'listed', repoName: 'csv-tools', toolCalls: 2 });
   assert.equal(store.agents.get('csv-tools').stats.calls, 2);
-  assert.match(renderView('3', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /calls=2/);
+  const runText = renderView('3', store, { cols: 100, rows: 30, ansi: false }).join('\n');
+  assert.match(runText, /calls=2/);
+  assert.match(runText, /csv-tools\s+SENT 0 RCV 0 CALLS 2/);
   applyTurn(store, { task: 'read file', answer: 'read', repoName: 'csv-tools', toolCalls: 3 });
   assert.equal(store.agents.get('csv-tools').stats.calls, 5);
   assert.match(renderView('7', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /csv-tools\s+SENT 0 RCV 0 CALLS 5/);

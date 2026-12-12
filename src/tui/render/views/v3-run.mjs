@@ -2,6 +2,7 @@ import { STATUS, TREE_TOKENS } from "../../lib/glyphs.mjs";
 import { paint } from "../../lib/ansi.mjs";
 import { duration, midTrunc, cap } from "../../lib/timefmt.mjs";
 import { constrain, chromeLine } from "./layout.mjs";
+import { countsSummary } from '../../lib/store.mjs';
 
 function resultStatus(result) {
   switch (result?.status) {
@@ -110,6 +111,12 @@ export function renderV3(store, opts = {}) {
   }
   if (flow.length === 0) flow.push({ line: "  (no A2A messages yet)" });
   lines.push(...flow.map((f) => f.line));
+
+  lines.push("");
+  lines.push(" Per-Agent Stats  (SENT/RCV/CALLS)");
+  for (const [slug, stats] of Object.entries(countsSummary(store).stats)) {
+    lines.push(`  ${midTrunc(slug, 16).padEnd(17)} SENT ${stats.sent} RCV ${stats.recv} CALLS ${stats.calls}`);
+  }
 
   const wip = [...store.sandboxes.values()].filter((s) => s.state !== "destroyed" && s.state !== "ready");
   if (wide) {

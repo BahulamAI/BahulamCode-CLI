@@ -72,6 +72,11 @@ export function renderV2(store, opts = {}) {
   }
   if (store.agents.size === 0) lines.push("  (no registered agents)");
   lines.push("");
+  lines.push(" A2A Routing");
+  const workers = [...store.agents.values()].filter(agent => agent.row?.registry_kind === 'repository');
+  if (workers.length === 0) lines.push("  (no repository workers)");
+  for (const worker of workers) lines.push(`  orchestrator → ${worker.slug}`);
+  lines.push("");
   lines.push(wide ? " Agent ↔ Sandbox Map" : " Agent ↔ Sandbox Map (image collapsed)");
   for (const sandbox of store.sandboxes.values()) {
     lines.push(sandboxLink(sandbox, ansi, wide));
