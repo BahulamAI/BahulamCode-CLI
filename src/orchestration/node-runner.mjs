@@ -76,6 +76,7 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     maxTurns: effectiveAgent.max_iterations || null,
     extraToolSchemas,
     onModelUsage: ctx.onModelUsage,
+    directMaxOutputTokens: ctx.directMaxOutputTokens,
   });
   if (options.signal) options.signal.addEventListener('abort', () => localAgent.cancel?.(), { once: true });
 

@@ -36,6 +36,7 @@ export function renderV7(store, opts = {}) {
   } else {
     lines.push(" Failure Evidence");
     lines.push(`  reason       ${run?.terminal_reason ?? "-"}`);
+    if (run?.session_answer) lines.push(...wrapAnswer(String(run.session_answer), Math.max(10, (opts.cols ?? 120) - 4)));
     const lastOom = lastOf(store, "H_oom");
     if (lastOom) {
       lines.push(`  oom          signal=${lastOom.signal ?? "-"} mem_before=${lastOom.mem_before ?? "-"}Mi bump_to=${lastOom.bump_to_memory_mib}Mi bump_used=${lastOom.bump_used ?? "-"} phase=${lastOom.phase}`);

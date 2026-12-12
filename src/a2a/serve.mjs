@@ -76,6 +76,10 @@ let observe = () => {};
     }
     const sandboxManager = sandboxCompose && agent === 'worker' ? new SessionSandboxManager({ persistent: true }) : null;
     const modelOptions = serveModelOptions(local, host);
+    // The direct provider can reject an omitted max_tokens before producing any
+    // output. Use a conservative Workbench-only cap: the shipped catalog does
+    // not include every configured provider model or account budget.
+    if (local && !controlPlane) modelOptions.directMaxOutputTokens = 4096;
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
     const pluginRegistry = new PluginRegistry().scan();

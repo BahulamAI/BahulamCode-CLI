@@ -343,6 +343,7 @@ export class LocalAgent {
         extraToolSchemas = [],
         summarizerModel = null,
         onModelUsage = null,
+        directMaxOutputTokens = null,
     }) {
         this.apiKey = apiKey;
         this.openRouterKey = openRouterKey;
@@ -363,6 +364,7 @@ export class LocalAgent {
         this.stagnationThreshold = stagnationThreshold;
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
         this.onModelUsage = onModelUsage;
+        this.directMaxOutputTokens = directMaxOutputTokens;
         this.summarizerModel = summarizerModel
             || process.env.BAHULAM_SUMMARIZE_MODEL
             || process.env.BAHULAM_CHAT_SUMMARIZER_MODEL
@@ -903,6 +905,7 @@ export class LocalAgent {
                 model,
                 messages: orMessages,
                 tools: finalTools.length > 0 ? finalTools : undefined,
+                ...(this.directMaxOutputTokens ? { max_tokens: this.directMaxOutputTokens } : {}),
                 // Ask OpenRouter to include upstream cache accounting in the
                 // usage payload so PromptCache.updateStats() sees real numbers.
                 usage: { include: true },
