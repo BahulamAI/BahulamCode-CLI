@@ -20,6 +20,7 @@ import { createStore, apply } from '../tui/lib/store.mjs';
 import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
+import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
 
 const ORCHESTRATOR_FALLBACK_CARD = 'http://127.0.0.1:8777/.well-known/agent-card.json';
 const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7'];
@@ -156,7 +157,7 @@ export async function runWorkbenchSession() {
 
     let app = null;
     let unsub = null;
-    if (interactive) {
+    if (interactive && canUseWorkbenchScreen()) {
         app = await createInteractiveApp({ store, stdout: process.stdout, stderr: process.stderr, stdin: process.stdin });
         if (app.mode === 'ink') {
             unsub = attachBus(bus, (event) => { try { app.feed(event); } catch { /* ignore */ } });
@@ -210,6 +211,53 @@ export async function runWorkbenchSession() {
     // ── 4. Feed registry rows into the store so V2 Topology has agents ──────
     feedRegEvents(store, registry, repos);
 
+    const delegate = async (trimmed, onStatus = () => {}) => {
+        let worker = primaryWorker;
+        let task = trimmed;
+        const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);
+        if (targeted) {
+            const match = workersByName.get(targeted[1]) ?? workersByHash.get(targeted[1]);
+            if (!match) {
+                onStatus(`Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}`);
+                return false;
+            }
+            worker = match;
+            task = targeted[2].trim();
+        }
+
+        const repoName = repos.find((r) => r.hash === worker.project_hash)?.name ?? worker.id;
+        onStatus(`${repoName}: delegating via orchestrator…`);
+        let lastUsage = null;
+        const result = await RemoteTriggerTool.call({
+            endpoint: orchestrator.agent_card_url,
+            task,
+            protocol: 'a2a',
+            delegateTo: worker.id,
+            onUsage: (usage) => { lastUsage = usage; },
+        });
+        const raw = String(result).trim();
+        const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
+        const answer = failed ? raw : extractAnswer(result);
+        applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage });
+        return true;
+    };
+
+    // Ink owns stdin and the alternate screen for the entire interactive session.
+    const screen = await createWorkbenchScreen({
+        store,
+        onMessage: delegate,
+        onClose: () => {},
+    });
+    if (screen) {
+        try {
+            await screen.done;
+        } finally {
+            screen.dispose();
+            await teardownWorkbenchAgents(agents);
+        }
+        return 0;
+    }
+
     // ── 5. Keep-alive loop: NL → A2A, rendered into the views ────────────────
     const cols = process.stdout.columns || 80;
     const rows = process.stdout.rows || 30;
@@ -248,34 +296,7 @@ export async function runWorkbenchSession() {
             if (trimmed === 'k') { currentView = shiftView(currentView, +1); renderSessionFrame(store, currentView, { cols, rows }); continue; }
 
             // ── natural-language message: delegate via orchestrator ──────────
-            let worker = primaryWorker;
-            let task = trimmed;
-            const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);
-            if (targeted) {
-                const match = workersByName.get(targeted[1]) ?? workersByHash.get(targeted[1]);
-                if (!match) {
-                    process.stdout.write(`Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}\n`);
-                    continue;
-                }
-                worker = match;
-                task = targeted[2].trim();
-            }
-
-            const repoName = repos.find((r) => r.hash === worker.project_hash)?.name ?? worker.id;
-            process.stdout.write(`→ ${repoName}: delegating via orchestrator…\n`);
-            let lastUsage = null;
-            const result = await RemoteTriggerTool.call({
-                endpoint: orchestrator.agent_card_url,
-                task,
-                protocol: 'a2a',
-                delegateTo: worker.id,
-                onUsage: (usage) => { lastUsage = usage; },
-            });
-            const raw = String(result).trim();
-            const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
-            const answer = failed ? raw : extractAnswer(result);
-
-            applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage });
+            await delegate(trimmed, message => process.stdout.write(`${message}\n`));
             currentView = '7';
             renderSessionFrame(store, currentView, { cols, rows });
         }
