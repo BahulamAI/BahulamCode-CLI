@@ -224,13 +224,26 @@ export async function startWorkbenchAgents(repos, {
  * Kill all spawned serve processes.
  * @param {{orchestrator: object, workers: Array}} agents
  */
-export function teardownWorkbenchAgents(agents) {
-    const all = [agents.orchestrator?.process, ...agents.workers.map(w => w.process)];
+export async function teardownWorkbenchAgents(agents, { gracefulMs = 1500 } = {}) {
+    const all = [agents?.orchestrator?.process, ...(agents?.workers ?? []).map((w) => w.process)].filter(Boolean);
+
+    // Graceful SIGTERM first.
     for (const proc of all) {
-        if (!proc) continue;
-        try { proc.child.kill('SIGINT'); } catch { /* already gone */ }
+        try { proc.child?.kill('SIGTERM'); } catch { /* already gone */ }
     }
-    process.stderr.write(`[workbench] discovery_complete teardown killed ${all.length} process(es)\n`);
+
+    // Wait for the child to actually exit; SIGKILL any stragglers.
+    await Promise.all(all.map((proc) => (async () => {
+        const closed = await Promise.race([
+            (proc.stopped ?? Promise.resolve(true)).then(() => true, () => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), gracefulMs)),
+        ]);
+        if (!closed) {
+            try { proc.child?.kill('SIGKILL'); } catch { /* already gone */ }
+        }
+    })()));
+
+    process.stderr.write(`[workbench] discovery_complete teardown stopped ${all.length} process(es)\n`);
 }
 
 // ─── 1.5 — runDiscovery (shared core) ───────────────────────────────────────
@@ -240,7 +253,7 @@ export function teardownWorkbenchAgents(agents) {
  * Emits typed events to `bus` (when given) and, unless `quiet`, logfmt to stderr.
  * Does NOT tear down — caller owns teardown so the TUI can show "ready" first.
  */
-async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
+export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     const log = quiet ? () => {} : (msg) => process.stderr.write(msg);
 
     log(`[workbench] discovery starting from ${cwd}\n`);
@@ -321,8 +334,7 @@ async function logfmtDiscover(cwd) {
     lines.push('');
     process.stdout.write(lines.join('\n') + '\n');
 
-    teardownWorkbenchAgents(agents);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await teardownWorkbenchAgents(agents);
     return allHealthy ? 0 : 1;
 }
 
@@ -345,7 +357,7 @@ async function tuiDiscover(cwd) {
     if (agents) {
         // Let the "ready" frame render briefly before teardown.
         await new Promise((resolve) => setTimeout(resolve, 700));
-        teardownWorkbenchAgents(agents);
+        await teardownWorkbenchAgents(agents);
         await new Promise((resolve) => setTimeout(resolve, 400));
     }
     if (typeof unsub?.unsubscribe === 'function') unsub.unsubscribe();

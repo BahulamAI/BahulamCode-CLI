@@ -249,6 +249,12 @@ async function main() {
   }
 
   if (subcommand === 'workbench') {
+    if (subcommandArgs.length === 0) {
+      const { runWorkbenchSession } = await import('../workbench/session.mjs');
+      const code = await runWorkbenchSession();
+      if (typeof code === 'number') process.exit(code || 0);
+      return;
+    }
     if (subcommandArgs[0] === 'discover') {
       const { runWorkbenchDiscover } = await import('../workbench/discover.mjs');
       const code = await runWorkbenchDiscover(subcommandArgs.slice(1));
