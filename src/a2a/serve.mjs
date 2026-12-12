@@ -238,6 +238,13 @@ let observe = () => {};
                     sessionId: `a2a_${taskId}`,
                     defaultModel: null,
                     cwd,
+                    sandbox: sandboxManager ? {
+                        manager: sandboxManager,
+                        composeFile: sandboxCompose,
+                        cwd,
+                        agentId: (registeredAgent ?? {}).id ?? null,
+                        agentSlug: (registeredAgent ?? {}).agent_slug ?? 'worker',
+                    } : undefined,
                 });
 
                 if (!outcome.dispatched) {

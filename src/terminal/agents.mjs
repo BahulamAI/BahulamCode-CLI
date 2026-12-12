@@ -12,6 +12,7 @@
 
 import { c } from './ansi.mjs';
 import { BahulamStreamClient } from '../core/stream-client.mjs';
+import { runShellInSandbox } from '../sandbox/shell-sandbox-adapter.mjs';
 
 // ── Agent Definitions ────────────────────────────────────────
 
@@ -139,7 +140,7 @@ function normalizeScopedArgs(toolName, args = {}, { projectRoot = null } = {}) {
   return next;
 }
 
-export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = null } = {}) {
+export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = null, sandbox = undefined } = {}) {
   const tools = Array.isArray(agent.tools) ? agent.tools : [];
   const allowed = new Set(tools.map(canonicalToolName).filter(Boolean));
   if (!allowed.size) return baseExecutor;
@@ -155,6 +156,13 @@ export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = nu
           success: false,
           output: `Tool '${toolName}' is not allowed for agent '${agent.name}'. Allowed tools: ${tools.join(', ')}`,
         };
+      }
+      if (canonical === 'shell' && sandbox) {
+        return runShellInSandbox(
+          normalizeScopedArgs(toolName, args, { projectRoot }),
+          sandbox,
+          { signal: options.signal },
+        );
       }
       return baseExecutor.execute.call(
         baseExecutor,

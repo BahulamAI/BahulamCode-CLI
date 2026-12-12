@@ -32,6 +32,7 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
   const effectiveAgent = withEffectiveTools(node, agent);
   const scopedExecutor = createScopedToolExecutor(ctx.toolExecutor, effectiveAgent, {
     projectRoot: ctx.cwd || process.cwd(),
+    sandbox: ctx.sandbox || undefined,
   });
   const substrate = selectSubstrate(ctx, options);
 

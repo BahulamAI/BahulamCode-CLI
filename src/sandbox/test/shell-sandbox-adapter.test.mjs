@@ -1,0 +1,67 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mapEvidenceToToolResult, runShellInSandbox } from '../shell-sandbox-adapter.mjs';
+
+test('mapEvidenceToToolResult: pass → success true + stdout', () => {
+    const r = mapEvidenceToToolResult({ status: 'pass', exit_code: 0, stdout_tail_16k: 'hello\n', stderr_tail_16k: '' });
+    assert.equal(r.success, true);
+    assert.equal(r.output, 'hello');
+    assert.equal(r.exit_code, 0);
+    assert.equal(r._tool, 'shell');
+});
+
+test('mapEvidenceToToolResult: pass with empty stdout → (no output)', () => {
+    const r = mapEvidenceToToolResult({ status: 'pass', exit_code: 0, stdout_tail_16k: '' });
+    assert.equal(r.success, true);
+    assert.equal(r.output, '(no output)');
+});
+
+test('mapEvidenceToToolResult: fail → success false + exit code', () => {
+    const r = mapEvidenceToToolResult({ status: 'fail', exit_code: 7, stdout_tail_16k: 'oops', stderr_tail_16k: 'boom' });
+    assert.equal(r.success, false);
+    assert.equal(r.exit_code, 7);
+    assert.match(r.output, /Exit code: 7/);
+    assert.match(r.output, /oops/);
+    assert.match(r.output, /boom/);
+});
+
+test('mapEvidenceToToolResult: not-run / unsupported → error string', () => {
+    for (const status of ['not-run', 'unsupported', undefined]) {
+        const r = mapEvidenceToToolResult({ status });
+        assert.equal(r.success, false);
+        assert.match(r.output, /Sandbox error/);
+    }
+});
+
+test('runShellInSandbox: routes command through runSandboxCommand and maps result', async () => {
+    let received = null;
+    const stub = async (opts) => { received = opts; return { status: 'pass', exit_code: 0, stdout_tail_16k: '303030', stderr_tail_16k: '' }; };
+    const sandbox = { manager: 'M', composeFile: '/repo/docker-compose.yml', cwd: '/repo', agentId: 'id-1', agentSlug: 'worker' };
+
+    const r = await runShellInSandbox({ command: 'python -c "print(303030)"' }, sandbox, { runSandboxCommand: stub });
+
+    assert.equal(r.success, true);
+    assert.equal(r.output, '303030');
+    assert.equal(received.command, 'python -c "print(303030)"');
+    assert.equal(received.cwd, '/repo');
+    assert.equal(received.composeFile, '/repo/docker-compose.yml');
+    assert.equal(received.manager, 'M');
+    assert.equal(received.agentId, 'id-1');
+    assert.equal(received.agentSlug, 'worker');
+});
+
+test('runShellInSandbox: empty command → error, no call', async () => {
+    let called = false;
+    const stub = async () => { called = true; return {}; };
+    const r = await runShellInSandbox({ command: '   ' }, { cwd: '/x', composeFile: 'c', manager: null }, { runSandboxCommand: stub });
+    assert.equal(r.success, false);
+    assert.match(r.output, /requires a command/);
+    assert.equal(called, false);
+});
+
+test('runShellInSandbox: runSandboxCommand throws → sandbox error', async () => {
+    const stub = async () => { throw new Error('boom'); };
+    const r = await runShellInSandbox({ command: 'echo hi' }, { cwd: '/x', composeFile: 'c', manager: null }, { runSandboxCommand: stub });
+    assert.equal(r.success, false);
+    assert.match(r.output, /Sandbox error: boom/);
+});
