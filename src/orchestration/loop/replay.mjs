@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readTranscriptFile, parseTranscriptLines, sameEventSequence } from './transcript.mjs';
+import { readTranscriptFile, parseTranscriptLines, sameEventSequence, bytesOfEvents } from './transcript.mjs';
 import { resolveShardModule } from './adapters.mjs';
 import { LOOP_STAGES } from './lifecycle.mjs';
 
@@ -36,11 +36,11 @@ export function parseReplayArgs(argv) {
 }
 
 export const REPLAY_HELP_TEXT = `Usage: bahulam replay <transcript.jsonl> [--plain | --tui] [--no-strict] [--json] [--verbose]
-Re-render a recorded run through the same render pipeline with an identical event sequence.
+Re-render a recorded run through the same render pipeline (deterministically).
 
 Options:
   --plain / --tui   Force plain-mode or interactive rendering (default: auto)
-  --no-strict       Do not fail when the rendered sequence diverges
+  --no-strict       Do not fail when the transcript event sequence is inconsistent (mutated)
   --verbose         Logfmt lines include full detail
   --json            Print the replay summary as JSON on stdout
 `;
@@ -65,13 +65,20 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
   const rendered = await pipeline.render(events, { verbose: opts.verbose });
   const secondPass = await pipeline.render(events, { verbose: opts.verbose, emit: false });
   const pipelineStable = JSON.stringify(rendered.lines) === JSON.stringify(secondPass.lines);
-  const identical = pipelineStable && sameEventSequence(events, events);
+  // AC-15 faithful-sequence check: the parsed events must be consistent with the
+  // transcript's own K_transcript ledger (event_count + size_bytes). A mutated
+  // transcript (dropped/altered event) changes the parsed array and fails here.
+  const lastEvent = events.length ? events[events.length - 1] : null;
+  const declaredCount = lastEvent && lastEvent.kind === 'K_transcript' ? (lastEvent.event_count ?? null) : null;
+  const declaredBytes = lastEvent && lastEvent.kind === 'K_transcript' ? (lastEvent.size_bytes ?? null) : null;
+  const sequenceFaithful = (declaredCount === null || declaredCount === events.length)
+    && (declaredBytes === null || declaredBytes === bytesOfEvents(events));
   const summary = {
     transcript_path: absolute,
     event_count: events.length,
     renderer: pipeline.name,
     rendered_line_count: rendered.lines.length,
-    identical_event_sequence: identical,
+    identical_event_sequence: sequenceFaithful,
     pipeline_stable: pipelineStable,
     strict: opts.strict,
     stage_count: LOOP_STAGES.length,
@@ -80,10 +87,10 @@ export async function replayVerb(argv, io = { out: process.stdout, err: process.
   if (opts.json) {
     io.out.write(`${JSON.stringify(summary)}\n`);
   } else {
-    io.err.write(`replayed ${summary.event_count} events via ${summary.renderer}; line_count=${summary.rendered_line_count} identical_event_sequence=${identical}\n`);
+    io.err.write(`replayed ${summary.event_count} events via ${summary.renderer}; line_count=${summary.rendered_line_count} identical_event_sequence=${sequenceFaithful} pipeline_stable=${pipelineStable}\n`);
   }
-  if (!identical && opts.strict) {
-    io.err.write('replay: rendered sequence diverged from the transcript (AC-15 identical event sequence violated)\n');
+  if (!sequenceFaithful && opts.strict) {
+    io.err.write('replay: transcript event sequence is inconsistent with its K_transcript ledger (mutated transcript; AC-15)\n');
     return 1;
   }
   return 0;

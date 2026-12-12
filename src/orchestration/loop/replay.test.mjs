@@ -22,7 +22,7 @@ const F = {
   attempt: 1, bump_to_memory_mib: null,
 };
 const I = { ts: '2026-12-09T10:00:03.000Z', kind: 'I_run', run_id: 'r1', terminal_reason: 'success', exit_code: 0, cli_deadline_ms: 180000, storage_mode: 'in_memory', task_summary: 'hello' };
-const K = { ts: '2026-12-09T10:00:03.100Z', kind: 'K_transcript', transcript_path: 'transcript.jsonl', format: 'jsonl', event_count: 4, size_bytes: 100 };
+const K = { ts: '2026-12-09T10:00:03.100Z', kind: 'K_transcript', transcript_path: 'transcript.jsonl', format: 'jsonl', event_count: 5 };
 
 test('replay re-renders an identical event sequence through the render pipeline (AC-15)', async () => {
   const transcriptPath = writeTranscript([USER, STARTED, F, I, K]);
@@ -47,6 +47,16 @@ test('replay of a missing transcript exits 2', async () => {
   const io = { isTTY: false, out: { write() {} }, err: { write() {} } };
   const code = await replayVerb(['/nonexistent/transcript.jsonl'], io);
   assert.equal(code, 2);
+});
+
+test('replay detects a dropped event (mutated transcript) under strict; --no-strict recovers', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-replay-mut-'));
+  const transcriptPath = path.join(tmp, 'transcript.jsonl');
+  // 4 events, but K_transcript still declares 5 → inconsistent.
+  fs.writeFileSync(transcriptPath, [USER, STARTED, I, K].map(e => JSON.stringify(e)).join('\n') + '\n');
+  const io = { isTTY: false, out: { write() {} }, err: { write() {} } };
+  assert.equal(await replayVerb([transcriptPath, '--json'], io), 1);              // strict fails
+  assert.equal(await replayVerb([transcriptPath, '--json', '--no-strict'], io), 0); // --no-strict recovers
 });
 
 test('replay renderer flags select TUI and plain explicitly', async () => {
