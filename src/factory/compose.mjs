@@ -136,13 +136,13 @@ export function composeDump(doc) {
 }
 
 /** Validate the existing opensandbox build context is a pinned checkout (AC-2). */
-function assertPinnedBuildContext(service, { git = runGit } = {}) {
+function assertPinnedBuildContext(service, { git = runGit, baseDir = process.cwd() } = {}) {
     const build = service?.build;
     const raw = typeof build === 'string' ? build : build?.context;
     if (!raw || typeof raw !== 'string') {
         throw new Error('Compose service opensandbox must pin its build context (AC-2).');
     }
-    const contextPath = path.resolve(raw);
+    const contextPath = path.resolve(baseDir, raw);
     if (!fs.existsSync(contextPath) || !fs.existsSync(path.join(contextPath, 'docker', 'Dockerfile.server'))) {
         throw new Error(`Compose service opensandbox build context is not a valid checkout: ${raw} (AC-2).`);
     }
@@ -180,7 +180,7 @@ export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null,
     const hasService = Boolean(doc.services?.opensandbox);
     const pinned = buildContext
         ? normalizeResolvedPin(buildContext)
-        : (hasService ? assertPinnedBuildContext(doc.services.opensandbox) : resolveOpensandboxBuildContext());
+        : (hasService ? assertPinnedBuildContext(doc.services.opensandbox, { baseDir: composeDir }) : resolveOpensandboxBuildContext());
     const changed = !hasService;
     let effective = doc;
     if (changed) {
@@ -203,7 +203,7 @@ export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null,
     }
 
     validateOpenSandboxService(effective.services?.opensandbox, opensandboxHostPort);
-    assertPinnedBuildContext(effective.services?.opensandbox);
+    assertPinnedBuildContext(effective.services?.opensandbox, { baseDir: composeDir });
 
     const names = Object.keys(effective.services || {}).filter(name => {
         const profiles = effective.services[name]?.profiles || [];
