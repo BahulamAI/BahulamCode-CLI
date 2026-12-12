@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { createServer } from 'node:net';
 import { projectHash } from '../core/paths.mjs';
 import { repoAgentPort } from '../factory/setup.mjs';
 import {
@@ -202,6 +203,9 @@ export async function startWorkbenchAgents(repos, {
     const spawnCwd = os.tmpdir(); // avoid slow plugin scan from large cwd
     const pids = [];
 
+    // A card from an older session must never make a failed bind look healthy.
+    await assertAgentPortsAvailable([orchestratorPort, ...repos.map(repo => repoAgentPort(repo.hash))], host);
+
     // Spawn orchestrator
     const orchProc = spawnServeProcess({
         agent: 'orchestrator',
@@ -257,12 +261,20 @@ export async function startWorkbenchAgents(repos, {
 
     const allHealthy = probes.every(p => p.ok);
 
+    // Catch a bind/startup failure that raced the port preflight and probe.
+    const processes = [orchProc, ...workerProcs.map(w => w.proc)];
+    const exited = await Promise.all(processes.map(proc => Promise.race([
+        proc.stopped.then(() => true),
+        new Promise(resolve => setTimeout(() => resolve(false), 250)),
+    ])));
+
     // If any probe failed, kill all processes
-    if (!allHealthy) {
+    if (!allHealthy || exited.some(Boolean)) {
         for (const target of [orchProc, ...workerProcs.map(w => w.proc)]) {
             try { target.child.kill('SIGINT'); } catch { /* already gone */ }
         }
-        throw new Error(`Agent probe failed for: ${probes.filter(p => !p.ok).map(p => `${p.slug}:${p.port}`).join(', ')}`);
+        const failed = probes.filter((p, i) => !p.ok || exited[i]).map(p => `${p.slug}:${p.port}`);
+        throw new Error(`Agent startup failed for: ${failed.join(', ')}`);
     }
 
     return {
@@ -272,6 +284,16 @@ export async function startWorkbenchAgents(repos, {
         allHealthy,
         pids,
     };
+}
+
+export async function assertAgentPortsAvailable(ports, host = '127.0.0.1') {
+    for (const port of new Set(ports)) {
+        await new Promise((resolve, reject) => {
+            const server = createServer();
+            server.once('error', error => reject(new Error(`Port ${host}:${port} is unavailable (${error.code || error.message}); close the existing Workbench session first.`)));
+            server.listen({ host, port, exclusive: true }, () => server.close(resolve));
+        });
+    }
 }
 
 // ─── 1.4 — teardown ─────────────────────────────────────────────────────────

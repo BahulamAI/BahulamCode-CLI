@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { discoverRepos } from '../discover.mjs';
+import { createServer } from 'node:net';
+import { discoverRepos, assertAgentPortsAvailable } from '../discover.mjs';
 
 function makeGitRepo(dir) {
     fs.mkdirSync(dir, { recursive: true });
@@ -60,4 +61,16 @@ test('discoverRepos: skips node_modules and hidden dirs', () => {
     assert.equal(repos.length, 1);
     assert.equal(repos[0].name, 'real-repo');
     fs.rmSync(parent, { recursive: true });
+});
+
+test('agent startup rejects a port already owned by another session', async () => {
+    const server = createServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    try {
+        await assert.rejects(assertAgentPortsAvailable([port]), /close the existing Workbench session first/);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+    }
+    await assertAgentPortsAvailable([port]);
 });
