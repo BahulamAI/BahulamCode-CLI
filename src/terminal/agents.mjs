@@ -12,7 +12,7 @@
 
 import { c } from './ansi.mjs';
 import { BahulamStreamClient } from '../core/stream-client.mjs';
-import { runShellInSandbox } from '../sandbox/shell-sandbox-adapter.mjs';
+import { runShellInSandbox, runReadInSandbox, runListInSandbox, runSearchInSandbox } from '../sandbox/shell-sandbox-adapter.mjs';
 
 // ── Agent Definitions ────────────────────────────────────────
 
@@ -157,12 +157,23 @@ export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = nu
           output: `Tool '${toolName}' is not allowed for agent '${agent.name}'. Allowed tools: ${tools.join(', ')}`,
         };
       }
-      if (canonical === 'shell' && sandbox) {
-        return runShellInSandbox(
-          normalizeScopedArgs(toolName, args, { projectRoot }),
-          sandbox,
-          { signal: options.signal },
-        );
+      if (sandbox) {
+        if (canonical === 'shell') {
+          return runShellInSandbox(
+            normalizeScopedArgs(toolName, args, { projectRoot }),
+            sandbox,
+            { signal: options.signal },
+          );
+        }
+        if (canonical === 'read_file') {
+          return runReadInSandbox(args, sandbox, { signal: options.signal });
+        }
+        if (canonical === 'list_files') {
+          return runListInSandbox(args, sandbox, { signal: options.signal });
+        }
+        if (canonical === 'search_code') {
+          return runSearchInSandbox(args, sandbox, { signal: options.signal });
+        }
       }
       return baseExecutor.execute.call(
         baseExecutor,

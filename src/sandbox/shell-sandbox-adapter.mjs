@@ -9,6 +9,7 @@
  * output filtering) is intentionally bypassed here because it is host-specific
  * and the container is the isolation boundary. See sandbox-wiring-plan/05.
  */
+import path from 'node:path';
 import { runSandboxCommand as _runSandboxCommand } from '../factory/sandbox-execution.mjs';
 
 /**
@@ -76,4 +77,101 @@ export function mapEvidenceToToolResult(evidence = {}) {
         output: `Sandbox error: command did not run (${evidence.status || 'unknown status'})`,
         _tool: 'shell',
     };
+}
+
+// ── M2: read_file / list_files / search_code through the sandbox ──────────
+
+/** POSIX single-quote a value for a shell command. */
+export function quoteShell(value) {
+    return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Normalize a (host-absolute or repo-relative) path to a path relative to the
+ * repository root, matching the sandbox's own cwd (`/workspace/repo`). Returns
+ * `null` when the path resolves outside the repo (not part of the git archive).
+ */
+export function toRepoRelative(p, repoRoot) {
+    const rootAbs = path.resolve(repoRoot);
+    const abs = path.isAbsolute(p) ? path.resolve(p) : path.resolve(rootAbs, p);
+    const rel = path.relative(rootAbs, abs);
+    if (rel === '') return '.';
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+    return rel;
+}
+
+/** Run a read-only shell command in the sandbox and map evidence -> tool result. */
+async function runSandboxReadCommand(command, sandbox, deps, toolName) {
+    const runSandbox = deps.runSandboxCommand || _runSandboxCommand;
+    try {
+        const evidence = await runSandbox({
+            cwd: sandbox.cwd,
+            composeFile: sandbox.composeFile,
+            command,
+            signal: deps.signal,
+            manager: sandbox.manager,
+            agentId: sandbox.agentId,
+            agentSlug: sandbox.agentSlug,
+        });
+        const mapped = mapEvidenceToToolResult(evidence);
+        mapped._tool = toolName;
+        return mapped;
+    } catch (err) {
+        return { success: false, output: `Sandbox error: ${err?.message || err}`, _tool: toolName };
+    }
+}
+
+/** read_file -> `cat <rel>` (or `sed`/`tail` for a range). */
+export async function runReadInSandbox(args, sandbox, deps = {}) {
+    const filePath = String(args?.file_path || '').trim();
+    if (!filePath) return { success: false, output: 'Error: file_path is required', _tool: 'read_file' };
+    const rel = toRepoRelative(filePath, sandbox.cwd);
+    if (rel === null) return { success: false, output: `Error: File not found (outside repository): ${filePath}`, _tool: 'read_file' };
+
+    const start = Number(args?.start_line ?? args?.offset ?? 0);
+    const end = Number(args?.end_line ?? 0);
+    const limit = Number(args?.limit ?? 0);
+
+    let command;
+    if (Number.isInteger(start) && start > 1) {
+        if (Number.isInteger(end) && end >= start) {
+            command = `sed -n '${start},${end}p' ${quoteShell(rel)}`;
+        } else if (Number.isInteger(limit) && limit > 0) {
+            command = `sed -n '${start},${start + limit - 1}p' ${quoteShell(rel)}`;
+        } else {
+            command = `tail -n +${start} ${quoteShell(rel)}`;
+        }
+    } else {
+        command = `cat ${quoteShell(rel)}`;
+    }
+
+    const result = await runSandboxReadCommand(command, sandbox, deps, 'read_file');
+    if (result.success && result.output === '(no output)') {
+        result.output = '[File exists but is empty]';
+    }
+    return result;
+}
+
+/** list_files -> `find <rel> -type f`. */
+export async function runListInSandbox(args, sandbox, deps = {}) {
+    const dir = String(args?.path || '.').trim() || '.';
+    const rel = toRepoRelative(dir, sandbox.cwd);
+    if (rel === null) return { success: false, output: `Error: Directory not found: ${dir}`, _tool: 'list_files' };
+    const command = `find ${quoteShell(rel)} -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | head -300`;
+    const result = await runSandboxReadCommand(command, sandbox, deps, 'list_files');
+    if (result.success && result.output === '(no output)') result.output = 'No matches found.';
+    return result;
+}
+
+/** search_code -> `grep -rnE <pattern> <rel>`. */
+export async function runSearchInSandbox(args, sandbox, deps = {}) {
+    const pattern = String(args?.pattern || '').trim();
+    if (!pattern) return { success: false, output: 'Error: pattern is required', _tool: 'search_code' };
+    const dir = String(args?.path || '.').trim() || '.';
+    const rel = toRepoRelative(dir, sandbox.cwd);
+    if (rel === null) return { success: false, output: `Error: path not found: ${dir}`, _tool: 'search_code' };
+    const command = `grep -rnE ${quoteShell(pattern)} ${quoteShell(rel)} 2>/dev/null | head -300`;
+    const result = await runSandboxReadCommand(command, sandbox, deps, 'search_code');
+    if (result.success && result.output === '(no output)') result.output = 'No matches found.';
+    return result;
 }
