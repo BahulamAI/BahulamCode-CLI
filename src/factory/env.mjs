@@ -54,7 +54,29 @@ export const PLATFORM_EXACT = [
 export function findPlatformVars(env) {
     const found = [];
     for (const key of Object.keys(env)) {
-        if (PLATFORM_PREFIXES.some(p => key.startsWith(p)) || PLATFORM_EXACT.includes(key)) found.push(key);
+        const isPlatform = PLATFORM_PREFIXES.some(p => key.startsWith(p)) || PLATFORM_EXACT.includes(key);
+        if (!isPlatform) continue;
+        // A loopback URL for a platform URL var is a LOCAL dev target, not a
+        // hosted platform endpoint. Tolerate it (so bahulamCli-dev's loopback
+        // BAHULAM_GATEWAY_URL=127.0.0.1:8180 doesn't block `workbench init`) while
+        // still refusing real production URLs.
+        if (PLATFORM_URL_KEYS.has(key) && isLoopbackUrlValue(env[key])) continue;
+        found.push(key);
     }
     return found;
+}
+
+/** URL-typed platform vars whose value may legitimately point at loopback in dev. */
+const PLATFORM_URL_KEYS = new Set([...PLATFORM_EXACT, 'BAHULAM_PLATFORM_URL']);
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isLoopbackUrlValue(value) {
+    const v = String(value ?? '').trim();
+    if (!v) return false;
+    try {
+        return LOOPBACK_HOSTS.has(new URL(v).hostname);
+    } catch {
+        return false;
+    }
 }

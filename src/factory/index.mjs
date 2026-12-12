@@ -1,7 +1,8 @@
 import path from 'node:path';
+import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { runSetup, findDeployDir } from './setup.mjs';
-import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV, opensandboxHostPort } from './compose.mjs';
+import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV, OPENSANDBOX_HOST_PORT_ENV, opensandboxHostPort } from './compose.mjs';
 import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs';
 import { buildProjectIndex } from './indexer.mjs';
 import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
@@ -32,6 +33,16 @@ export const WORKBENCH_STEP_ORDER = [
  *  - `--start-agents`: optional AC-2 agent boot via the Q9 helper (spawn +
  *    agent-card probe; registry host_pid/started_at updated).
  */
+async function isPortInUse(port, host = '127.0.0.1', timeoutMs = 500) {
+    return new Promise((resolve) => {
+        const socket = net.createConnection({ port, host });
+        socket.setTimeout(timeoutMs);
+        socket.once('connect', () => { socket.destroy(); resolve(true); });
+        socket.once('timeout', () => { socket.destroy(); resolve(false); });
+        socket.once('error', () => resolve(false));
+    });
+}
+
 export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
     const cwd = path.resolve(opts.dir || process.cwd());
@@ -95,6 +106,9 @@ export async function runWorkbenchInit(args = []) {
     } : { ok: true, skipped: true };
 
     if (composeDir && !opts.skipStart && !opts.dryRun) {
+        if (await isPortInUse(workstationHostPort)) {
+            throw new Error(`OpenSandbox host port ${workstationHostPort} is already in use (e.g. the hosted bahulam-dev sandbox-server binds 127.0.0.1:8090). Set ${OPENSANDBOX_HOST_PORT_ENV} to a free port and retry.`);
+        }
         startWorkstation({ composeDir, includeTemporal: opts.includeTemporal });
     }
     summary.steps['start-workstation'] = { ok: true, skipped: !composeDir || opts.skipStart || opts.dryRun };
