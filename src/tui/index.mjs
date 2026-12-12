@@ -1,4 +1,4 @@
-import { renderPlainStream, storeCounts } from "./render/views/v8-plain.mjs";
+import { renderPlainStream, renderV8, storeCounts } from "./render/views/v8-plain.mjs";
 import { renderV0 } from "./render/views/v0-discovery.mjs";
 import { renderV1 } from "./render/views/v1-init.mjs";
 import { renderV2 } from "./render/views/v2-topology.mjs";
@@ -27,6 +27,7 @@ export { renderV4, v4CollapseRule } from "./render/views/v4-call.mjs";
 export { renderV5, v5CollapseRule } from "./render/views/v5-agent.mjs";
 export { renderV6, v6CollapseRule } from "./render/views/v6-log.mjs";
 export { renderV7, isTerminalRun, retentionUntilQ, v7CollapseRule } from "./render/views/v7-result.mjs";
+export { renderV8 } from './render/views/v8-plain.mjs';
 export { constrain, colClip, chromeLine, envAnsi } from "./render/views/layout.mjs";
 export { pickMode, viewForStage, colorsFor, localBadgeChrome } from "./render/view-router.mjs";
 export { createInteractiveApp, renderInkFrame, detectInk, makeDetectInk, degradeNote } from "./ink/app.mjs";
@@ -50,6 +51,7 @@ export function renderView(viewId, store, opts = {}) {
     "5": renderV5,
     "6": renderV6,
     "7": renderV7,
+    "8": renderV8,
   };
   const fn = views[String(viewId)];
   if (!fn) return [];

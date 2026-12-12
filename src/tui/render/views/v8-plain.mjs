@@ -3,6 +3,17 @@ import { createStore, apply } from "../../lib/store.mjs";
 import { renderLogfmtLines, renderTeardownLine } from "../logfmt.mjs";
 import { normalizeEvent } from "../../lib/events.mjs";
 import { isoUtc } from "../../lib/timefmt.mjs";
+import { chromeLine, constrain } from './layout.mjs';
+
+/** Read-only log view of events already applied to the interactive store. */
+export function renderV8(store, opts = {}) {
+  const lines = [chromeLine({ ...opts, viewId: '8', viewTitle: ' Plain Log ' }), ''];
+  for (const event of store.timeline) {
+    lines.push(...renderLogfmtLines(event, { counts: storeCounts(store), ts: event.ts }));
+  }
+  if (store.timeline.length === 0) lines.push('  (no events yet)');
+  return constrain(lines, { cols: opts.cols ?? 120, rows: opts.rows ?? 32 });
+}
 
 export function renderPlainStream(events, opts = {}) {
   const store = opts.store ?? createStore();

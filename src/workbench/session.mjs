@@ -23,7 +23,7 @@ import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
 
 const ORCHESTRATOR_FALLBACK_CARD = 'http://127.0.0.1:8777/.well-known/agent-card.json';
-const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7'];
+const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7', '8'];
 
 const nowIso = () => new Date().toISOString();
 
@@ -292,7 +292,7 @@ export async function runWorkbenchSession() {
                 continue;
             }
 
-            const isView = /^[0-7]$/.test(trimmed);
+            const isView = /^[0-8]$/.test(trimmed);
             if (isView) {
                 currentView = trimmed;
                 renderSessionFrame(store, currentView, { cols, rows });

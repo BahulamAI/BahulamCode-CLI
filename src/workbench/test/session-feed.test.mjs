@@ -75,11 +75,19 @@ test('V2 topology renders the three agents', () => {
   assert.match(text, /notes-api/);
 });
 
-test('shiftView cycles 0..7 in both directions', () => {
+test('shiftView cycles 0..8 in both directions', () => {
   assert.equal(shiftView('3', 1), '4');
   assert.equal(shiftView('3', -1), '2');
-  assert.equal(shiftView('7', 1), '0');
-  assert.equal(shiftView('0', -1), '7');
+  assert.equal(shiftView('8', 1), '0');
+  assert.equal(shiftView('0', -1), '8');
+});
+
+test('view 8 shows the applied event log', () => {
+  const store = createStore();
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  const text = renderView('8', store, { cols: 100, rows: 40, ansi: false }).join('\n');
+  assert.match(text, /Plain Log/);
+  assert.match(text, /RUN|A2A|USER/);
 });
 
 test('extractAnswer strips the delegate wrapper', () => {

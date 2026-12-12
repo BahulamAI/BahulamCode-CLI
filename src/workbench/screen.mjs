@@ -3,7 +3,7 @@ import { renderView, formatUsageMeter, detectInk } from '../tui/index.mjs';
 
 const TITLES = {
     '0': 'Setup', '1': 'Initialization', '2': 'Topology', '3': 'Run',
-    '4': 'Call Detail', '5': 'Agent Detail', '6': 'Event Log', '7': 'Result',
+    '4': 'Call Detail', '5': 'Agent Detail', '6': 'Event Log', '7': 'Result', '8': 'Plain Log',
 };
 
 export function canUseWorkbenchScreen({ stdin = process.stdin, stdout = process.stdout, env = process.env } = {}) {
@@ -34,7 +34,7 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
         rerender = () => setRevision(n => n + 1);
         const columns = Math.max(30, stdout.columns || 80);
         const rows = Math.max(12, stdout.rows || 24);
-        const paneRows = Math.max(1, rows - 11);
+        const paneRows = Math.max(1, rows - 12);
         const innerWidth = Math.max(20, columns - 4);
         // Views keep their own legacy chrome on line one; the shell supplies chrome instead.
         const content = renderView(view, store, { cols: innerWidth, rows: 10000, ansi: false, shell: true, keepOpenUntilQ: false }).slice(1);
@@ -54,10 +54,10 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
             if (!line) return;
             if (line === '/quit' || line === '/exit' || line === 'quit' || line === 'q' || line === '\\q') return close();
             if (line === '/help' || line === '?' || line === 'h') {
-                setStatus('0–7 views · j/k navigate · ↑/↓ scroll · @repo <message> · /quit');
+                setStatus('0–8 views · j/k navigate · ↑/↓ scroll · @repo <message> · /quit');
                 return;
             }
-            if (/^[0-7]$/.test(line)) {
+            if (/^[0-8]$/.test(line)) {
                 viewRef.current = line;
                 setView(line);
                 setScroll(0);
@@ -119,12 +119,13 @@ export async function createWorkbenchScreen({ store, onMessage, onClose, stdin =
 
         return React.createElement(Ink.Box, { flexDirection: 'column', width: columns, height: rows },
             React.createElement(Ink.Box, { borderStyle: 'round', height: 3, width: columns, paddingX: 1 },
-                React.createElement(Ink.Text, { bold: true, wrap: 'truncate-end' }, `bahulam-tui :: V${view} ${TITLES[view]}  [LOCAL · IN-MEM]  [j/k nav] [0–7 views]`)),
-            React.createElement(Ink.Box, { borderStyle: 'round', flexDirection: 'column', height: rows - 9, width: columns, paddingX: 1 },
+                React.createElement(Ink.Text, { bold: true, wrap: 'truncate-end' }, `bahulam-tui :: V${view} ${TITLES[view]}  [LOCAL · IN-MEM]  [j/k nav] [0–8 views]`)),
+            React.createElement(Ink.Box, { borderStyle: 'round', flexDirection: 'column', height: rows - 10, width: columns, paddingX: 1 },
                 ...visible.map((line, index) => React.createElement(Ink.Text, { key: `${offset}-${index}`, wrap: 'truncate-end' }, line)),
                 maxScroll > 0 ? React.createElement(Ink.Text, { dimColor: true }, `↑/↓ ${offset + 1}–${Math.min(offset + visibleRows, content.length)}/${content.length}`) : null),
-            React.createElement(Ink.Box, { borderStyle: 'single', height: 3, width: columns, paddingX: 1 },
-                React.createElement(Ink.Text, { wrap: 'truncate-end' }, `● ${busy ? 'thinking…' : status} · ${meter}`)),
+            React.createElement(Ink.Box, { borderStyle: 'single', flexDirection: 'column', height: 4, width: columns, paddingX: 1 },
+                React.createElement(Ink.Text, { wrap: 'truncate-end' }, `● ${busy ? 'thinking…' : status}`),
+                React.createElement(Ink.Text, { wrap: 'truncate-end' }, meter)),
             React.createElement(Ink.Box, { borderStyle: 'single', height: 3, width: columns, paddingX: 1 },
                 React.createElement(Ink.Text, { wrap: 'truncate-end' }, `Message  ${input || (busy ? '' : 'Ask Bahulam to change or explain your code')}`)),
         );

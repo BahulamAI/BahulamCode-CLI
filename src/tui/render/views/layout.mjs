@@ -51,7 +51,7 @@ export function chromeLine(opts) {
   const cols = opts.cols ?? 80;
   const viewId = opts.viewId ?? "?";
   const follow = opts.followMode ? ` ${renderFollowBadge({ mode: opts.followMode })}` : "";
-  const right = `${follow} ${LOCAL_BADGE} [j/k nav] [1-5 views]`;
+  const right = `${follow} ${LOCAL_BADGE} [j/k nav] [0-8 views]`;
   const left = ` bahulam-tui :: V${viewId}${opts.viewTitle ?? ""}`;
   const pad = Math.max(1, cols - left.length - right.length);
   return colClip(left + " ".repeat(pad) + right, cols).join("");
