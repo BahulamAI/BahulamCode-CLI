@@ -10,6 +10,7 @@ process.env.BAHULAM_HOME = path.join(dir, 'home');
 const {
     ensureWorkbenchPeerToken, readWorkbenchPeerToken, matchesWorkbenchPeerToken, peerTokenState, redactPeerToken,
 } = await import('../../factory/peer-auth.mjs');
+const { defaultRedactor } = await import('../../events/redaction.mjs');
 
 test('ensureWorkbenchPeerToken issues once (0600) and reports status (value never returned by status)', () => {
     const first = ensureWorkbenchPeerToken();
@@ -39,4 +40,11 @@ test('redactPeerToken strips the token value from display text', () => {
     const clean = redactPeerToken(dirty);
     assert.ok(!clean.includes(token));
     assert.ok(clean.includes('<peer-token-redacted>'));
+});
+
+test('shared event redactor removes an unlabeled peer token value', () => {
+    const token = readWorkbenchPeerToken();
+    const redacted = defaultRedactor.text(`raw value ${token} in tool output`);
+    assert.ok(!redacted.includes(token));
+    assert.match(redacted, /<redacted:peer-token>/);
 });

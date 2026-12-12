@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { bahulamHome } from '../core/paths.mjs';
+import { defaultRedactor } from '../events/redaction.mjs';
 
 const tokenPath = () => path.join(bahulamHome(), 'factory', 'peer.token');
 
@@ -36,7 +37,11 @@ export function ensureWorkbenchPeerToken() {
 export function readWorkbenchPeerToken() {
     try {
         const token = fs.readFileSync(tokenPath(), 'utf8').trim();
-        return /^[a-f0-9]{64}$/.test(token) ? token : null;
+        if (!/^[a-f0-9]{64}$/.test(token)) return null;
+        // EmissionCore uses this shared redactor for records and transcripts.
+        // Register the exact value so even unlabeled occurrences are removed.
+        defaultRedactor.registerValue(token, 'peer-token');
+        return token;
     } catch (error) {
         if (error.code === 'ENOENT') return null;
         throw error;
