@@ -115,7 +115,13 @@ export async function runLoopVerb(argv, io = defaultIo()) {
     });
     wired.cleanup();
     await renderFinal(result, opts, io, system);
-    return exitCodeFor(result.terminal_reason);
+    const terminalCode = exitCodeFor(result.terminal_reason);
+    // A sandbox command that fails must propagate its non-zero exit code to the
+    // process so callers/CI can detect it; terminal_reason describes why the
+    // LOOP ended (success = ran to completion), not whether the command passed.
+    return Number.isInteger(result.exit_code) && result.exit_code !== 0
+        ? result.exit_code
+        : terminalCode;
   } catch (error) {
     wired.cleanup();
     const result = await coordinator.finalize('infra_error', { exit_code: null }).catch(() => null);
