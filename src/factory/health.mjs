@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { DEFAULT_OPENSANDBOX_HOST_PORT } from './compose.mjs';
 
 /**
  * Step 3.5: fail-closed health verification for the local OpenSandbox service.
@@ -10,8 +11,8 @@ import net from 'node:net';
  * (GAP-01) and the `workbench status` surface.
  */
 
-export async function verifyWorkstationHealth({ timeoutMs = 15_000 } = {}) {
-    const results = await probeWorkstationServices({ timeoutMs });
+export async function verifyWorkstationHealth({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT } = {}) {
+    const results = await probeWorkstationServices({ timeoutMs, port });
     const failures = results.filter(r => !r.ok);
     if (failures.length) {
         const detail = failures.map(f => `  ✗ ${f.name}: ${f.error}`).join('\n');
@@ -21,9 +22,9 @@ export async function verifyWorkstationHealth({ timeoutMs = 15_000 } = {}) {
 }
 
 /** Probe every workstation service; results only (no credentials ever surface). */
-export async function probeWorkstationServices({ timeoutMs = 15_000 } = {}) {
+export async function probeWorkstationServices({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT } = {}) {
     const probes = [
-        { name: 'opensandbox (8090)', url: 'http://127.0.0.1:8090/health', port: 8090 },
+        { name: `opensandbox (${port})`, url: `http://127.0.0.1:${port}/health`, port },
     ];
     const results = await Promise.all(probes.map(p => probe(p, timeoutMs)));
     return results.map(r => ({

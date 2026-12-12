@@ -5,6 +5,15 @@ import { load as yamlLoad, dump as yamlDump } from 'js-yaml';
 
 export const WORKSTATION_SERVICES = ['opensandbox'];
 export const OPENSANDBOX_BUILD_CONTEXT_ENV = 'BAHULAM_OPENSANDBOX_BUILD_CONTEXT';
+export const OPENSANDBOX_HOST_PORT_ENV = 'BAHULAM_OPENSANDBOX_PORT';
+export const DEFAULT_OPENSANDBOX_HOST_PORT = 8090;
+
+/** Resolve the loopback host port the workstation OpenSandbox binds to. */
+export function opensandboxHostPort({ env = process.env } = {}) {
+    const raw = env[OPENSANDBOX_HOST_PORT_ENV];
+    const parsed = raw ? Number.parseInt(String(raw), 10) : NaN;
+    return Number.isInteger(parsed) && parsed > 0 && parsed < 65536 ? parsed : DEFAULT_OPENSANDBOX_HOST_PORT;
+}
 
 /**
  * AC-2 (S-2): the workstation Compose build context for opensandbox is
@@ -54,7 +63,7 @@ function runGit(args) {
  * `build.context` is the resolved PINNED-REF checkout path (AC-2/S-2);
  * the template below is rendered per-merge with the pinned path inline.
  */
-function openSandboxServiceText(buildContextPath) {
+function openSandboxServiceText(buildContextPath, hostPort = DEFAULT_OPENSANDBOX_HOST_PORT) {
     const context = JSON.stringify(buildContextPath);
     return `  # WORKSTATION PROFILE (PRD-122 rev 4) — added by \`workbench init\` (Bahulam Code CLI).
   # OpenSandbox sandbox runtime. Never part of the hosted platform services.
@@ -65,7 +74,7 @@ function openSandboxServiceText(buildContextPath) {
       context: ${context}
       dockerfile: docker/Dockerfile.server
     profiles: [workstation]
-    ports: ["127.0.0.1:8090:8080"]   # workstation-only loopback binding
+    ports: ["127.0.0.1:${hostPort}:8080"]   # workstation-only loopback binding (host port configurable)
     environment:
       SANDBOX_CONFIG_PATH: /etc/opensandbox/server.toml
       OPENSANDBOX_INSECURE_SERVER: "YES"   # Local workstation only; host port is loopback-bound.
@@ -113,11 +122,11 @@ export function assertNoPlatformInWorkstation(doc) {
 }
 
 /** Semantic-only merge view (used for verification/reporting; never written). */
-export function mergeWorkstationServices(doc, { buildContextPath = null } = {}) {
+export function mergeWorkstationServices(doc, { buildContextPath = null, hostPort = DEFAULT_OPENSANDBOX_HOST_PORT } = {}) {
     const context = buildContextPath ?? resolveOpensandboxBuildContext().contextPath;
     const services = { ...(doc.services || {}) };
     // Represent the opensandbox insertion as YAML text parse so `names` stays truthful.
-    const injected = yamlLoad(openSandboxServiceText(context));
+    const injected = yamlLoad(openSandboxServiceText(context, hostPort));
     services.opensandbox = { ...(services.opensandbox || {}), ...(injected.opensandbox || {}) };
     return { ...doc, services };
 }
@@ -160,7 +169,7 @@ function assertPinnedBuildContext(service, { git = runGit } = {}) {
  * resolveOpensandboxBuildContext); a pre-existing service must itself pin a
  * checkout. The used ref is returned (recorded in provisioning evidence).
  */
-export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null }) {
+export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null, opensandboxHostPort = DEFAULT_OPENSANDBOX_HOST_PORT }) {
     const composePath = path.join(composeDir, 'docker-compose.yml');
     const raw = fs.readFileSync(composePath, 'utf-8');
 
@@ -184,16 +193,16 @@ export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null 
         const m = raw.match(anchor);
         let out;
         if (m && m.index !== undefined) {
-            out = raw.slice(0, m.index) + openSandboxServiceText(pinned.contextPath) + raw.slice(m.index);
+            out = raw.slice(0, m.index) + openSandboxServiceText(pinned.contextPath, opensandboxHostPort) + raw.slice(m.index);
         } else {
             const separator = raw.endsWith('\n') ? '' : '\n';
-            out = raw + separator + openSandboxServiceText(pinned.contextPath);
+            out = raw + separator + openSandboxServiceText(pinned.contextPath, opensandboxHostPort);
         }
         effective = yamlLoad(out);
         if (!dryRun) fs.writeFileSync(composePath, out);
     }
 
-    validateOpenSandboxService(effective.services?.opensandbox);
+    validateOpenSandboxService(effective.services?.opensandbox, opensandboxHostPort);
     assertPinnedBuildContext(effective.services?.opensandbox);
 
     const names = Object.keys(effective.services || {}).filter(name => {
@@ -217,13 +226,13 @@ export function startWorkstation({ composeDir, includeTemporal = false }) {
     return { opensandbox: composeDir };
 }
 
-function validateOpenSandboxService(service) {
+function validateOpenSandboxService(service, hostPort = DEFAULT_OPENSANDBOX_HOST_PORT) {
     if (!service) throw new Error('The workstation Compose profile must define opensandbox.');
     const profiles = Array.isArray(service.profiles) ? service.profiles : [];
     if (!profiles.includes('workstation')) throw new Error('Compose service opensandbox must use the workstation profile.');
     const ports = (service.ports || []).map(port => typeof port === 'string' ? port : `${port.host_ip || ''}:${port.published || ''}:${port.target || ''}`);
-    if (!ports.some(port => port.includes('127.0.0.1:8090:8080'))) {
-        throw new Error('Compose service opensandbox must bind 127.0.0.1:8090 to container port 8080. Update the authoritative bahulam-deploy-dashboard/docker-compose.yml and retry.');
+    if (!ports.some(port => port.includes(`127.0.0.1:${hostPort}:8080`))) {
+        throw new Error(`Compose service opensandbox must bind 127.0.0.1:${hostPort} to container port 8080. Update the authoritative bahulam-deploy-dashboard/docker-compose.yml and retry.`);
     }
     const configMount = (service.volumes || []).some(volume => {
         if (typeof volume === 'string') return volume.includes('server.toml:/etc/opensandbox/server.toml:ro');

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runSetup, findDeployDir } from './setup.mjs';
-import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV } from './compose.mjs';
+import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV, opensandboxHostPort } from './compose.mjs';
 import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs';
 import { buildProjectIndex } from './indexer.mjs';
 import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
@@ -47,7 +47,8 @@ export async function runWorkbenchInit(args = []) {
 
     // Validate the authoritative deployment before creating any project or
     // home-directory config. The second call performs the surgical merge.
-    const composePreflight = composeDir && verifyAndMergeCompose({ composeDir, dryRun: true, buildContext: buildContextPin });
+    const workstationHostPort = opensandboxHostPort();
+    const composePreflight = composeDir && verifyAndMergeCompose({ composeDir, dryRun: true, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort });
 
     let peerIssued = null;
     let setupResult = null;
@@ -84,7 +85,7 @@ export async function runWorkbenchInit(args = []) {
         reason: 'Agent servers are separate npm processes; see the generated .bahulam/factory/README.md.',
     };
 
-    const composeResult = opts.dryRun || !composeDir ? composePreflight : verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: buildContextPin });
+    const composeResult = opts.dryRun || !composeDir ? composePreflight : verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort });
     summary.steps['verify-compose'] = composeResult ? {
         ok: true,
         changed: !opts.dryRun && composeResult.changed,
@@ -100,8 +101,8 @@ export async function runWorkbenchInit(args = []) {
 
     let healthProbes = null;
     if (composeDir && !opts.skipHealth && !opts.dryRun) {
-        const health = await verifyWorkstationHealth();
-        healthProbes = await probeWorkstationServices();
+        const health = await verifyWorkstationHealth({ port: workstationHostPort });
+        healthProbes = await probeWorkstationServices({ port: workstationHostPort });
         summary.steps['health-check'] = { ok: true, services: health };
     } else if (composeDir && !opts.skipHealth && opts.dryRun) {
         summary.steps['health-check'] = { ok: true, skipped: true, reason: 'dry-run is read-only' };
