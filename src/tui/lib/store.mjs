@@ -18,6 +18,7 @@ export function createStore() {
     chunkSeq: 0,
     ui: { followMode: "FOLLOW", scrollPaused: false },
     uidSeq: 0,
+    discovery: { repos: [], agents: [], status: "scanning", orchestratorPort: null, complete: false, allHealthy: false, active: false },
   };
 }
 
@@ -148,6 +149,32 @@ export function apply(store, event) {
       break;
     case KIND.USER:
       store.userMessages.push(event);
+      break;
+    case KIND.DISCOVERY_REPO:
+      store.discovery.repos.push(event);
+      break;
+    case KIND.DISCOVERY_AGENT:
+    case KIND.DISCOVERY_START: {
+      const slug = event.agent_slug ?? event.slug;
+      const port = event.port ?? null;
+      const existing = store.discovery.agents.find((a) => a.slug === slug && a.port === port);
+      if (!existing) {
+        store.discovery.agents.push({ slug, port, repo: event.repo ?? null, ok: false });
+      }
+      break;
+    }
+    case KIND.DISCOVERY_READY: {
+      const slug = event.agent_slug ?? event.slug;
+      const port = event.port ?? null;
+      const agent = store.discovery.agents.find((a) => a.slug === slug && a.port === port);
+      if (agent) agent.ok = event.ok !== false && event.status !== "failed";
+      break;
+    }
+    case KIND.DISCOVERY_DONE:
+      store.discovery.complete = true;
+      store.discovery.allHealthy = event.all_healthy !== false;
+      store.discovery.status = store.discovery.allHealthy ? "ready" : "failed";
+      store.discovery.orchestratorPort = event.orchestrator_port ?? store.discovery.orchestratorPort;
       break;
     default:
       break;

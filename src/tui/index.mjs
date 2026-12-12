@@ -1,4 +1,5 @@
 import { renderPlainStream, storeCounts } from "./render/views/v8-plain.mjs";
+import { renderV0 } from "./render/views/v0-discovery.mjs";
 import { renderV1 } from "./render/views/v1-init.mjs";
 import { renderV2 } from "./render/views/v2-topology.mjs";
 import { renderV3 } from "./render/views/v3-run.mjs";
@@ -17,6 +18,7 @@ export { FOLLOW, PAUSED, createFollowState, onUserScroll, toggleFollow, jumpLate
 export { renderLogfmtLines, renderTeardownLine } from "./render/logfmt.mjs";
 export { createStreamRouter } from "./render/purity.mjs";
 export { renderPlainStream, storeCounts };
+export { renderV0, v0CollapseRule } from "./render/views/v0-discovery.mjs";
 export { renderV1, v1CollapseRule } from "./render/views/v1-init.mjs";
 export { renderV2, v2CollapseRule } from "./render/views/v2-topology.mjs";
 export { renderV3, v3CollapseRule } from "./render/views/v3-run.mjs";
@@ -39,6 +41,7 @@ export const RENDER_API = {
 
 export function renderView(viewId, store, opts = {}) {
   const views = {
+    "0": renderV0,
     "1": renderV1,
     "2": renderV2,
     "3": renderV3,

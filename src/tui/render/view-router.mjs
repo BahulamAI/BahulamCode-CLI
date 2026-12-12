@@ -8,6 +8,7 @@ export function pickMode(opts = {}) {
 }
 
 export function viewForStage(store, requested) {
+  if (store.discovery && (store.discovery.active || store.discovery.repos.length > 0 || store.discovery.agents.length > 0 || store.discovery.complete)) return "0";
   if (store.run) return "7";
   if (requested) return requested;
   if (store.initEvents.length > 0 && store.messages.size === 0) return "1";

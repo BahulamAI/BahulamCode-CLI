@@ -14,6 +14,11 @@ export const KIND = {
   CALL_START: "tool-call.started",
   CALL_CHUNK: "tool-call.output_chunk",
   DEP_CHUNK: "dep.install_output_chunk",
+  DISCOVERY_REPO: "W_repo_discovered",
+  DISCOVERY_AGENT: "W_agent_registered",
+  DISCOVERY_START: "W_agent_started",
+  DISCOVERY_READY: "W_sandbox_ready",
+  DISCOVERY_DONE: "W_discovery_complete",
 };
 
 const KIND_ALIASES = {

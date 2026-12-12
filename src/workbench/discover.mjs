@@ -24,6 +24,8 @@ import {
     spawnServeProcess, probeAgentCard, agentCardUrl,
 } from '../sandbox/agent-boot.mjs';
 import { defaultRegistryPath, loadAgentRegistry } from '../sandbox/registry.mjs';
+import { EventBus } from '../events/index.mjs';
+import { createInteractiveApp, attachBus, createStore } from '../tui/index.mjs';
 
 // ─── 1.1 — discoverRepos(cwd) ───────────────────────────────────────────────
 
@@ -71,6 +73,12 @@ export function discoverRepos(cwd = process.cwd()) {
     return repos;
 }
 
+/** Emit a typed discovery event onto the event hub (bus) when present. */
+function emitBus(bus, kind, fields) {
+    if (!bus) return;
+    try { bus.emit('record', { ...fields, kind }); } catch { /* never throw into discovery */ }
+}
+
 // ─── 1.2 — registerDiscoveredRepos(repos) ──────────────────────────────────
 
 /**
@@ -84,6 +92,7 @@ export function discoverRepos(cwd = process.cwd()) {
 export function registerDiscoveredRepos(repos, {
     registryPath = defaultRegistryPath(),
     host = '127.0.0.1',
+    bus = null,
 } = {}) {
     const existing = loadAgentRegistry(registryPath);
     const existingHashes = new Set(
@@ -105,10 +114,12 @@ export function registerDiscoveredRepos(repos, {
             port: repoAgentPort(repo.hash),
         });
         results.push({ row, isNew });
+        const port = repoAgentPort(repo.hash);
+        emitBus(bus, 'W_agent_registered', { agent_slug: 'worker', port, repo: repo.name, hash: repo.hash });
         if (isNew) {
-            process.stderr.write(`[workbench] agent_registered slug=worker port=${repoAgentPort(repo.hash)} repo=${repo.name} hash=${repo.hash}\n`);
+            process.stderr.write(`[workbench] agent_registered slug=worker port=${port} repo=${repo.name} hash=${repo.hash}\n`);
         } else {
-            process.stderr.write(`[workbench] agent_registered (existing) slug=worker port=${repoAgentPort(repo.hash)} repo=${repo.name} hash=${repo.hash}\n`);
+            process.stderr.write(`[workbench] agent_registered (existing) slug=worker port=${port} repo=${repo.name} hash=${repo.hash}\n`);
         }
     }
     return results;
@@ -130,6 +141,7 @@ export async function startWorkbenchAgents(repos, {
     extraArgs = ['--local'],
     env = process.env,
     log = () => {},
+    bus = null,
 } = {}) {
     const spawnCwd = os.tmpdir(); // avoid slow plugin scan from large cwd
     const pids = [];
@@ -145,6 +157,7 @@ export async function startWorkbenchAgents(repos, {
         log,
     });
     pids.push(orchProc.pid);
+    emitBus(bus, 'W_agent_started', { agent_slug: 'orchestrator', port: orchestratorPort, pid: orchProc.pid });
     process.stderr.write(`[workbench] agent_started slug=orchestrator port=${orchestratorPort} pid=${orchProc.pid}\n`);
 
     // Spawn one worker per repo (from the repo's registered root)
@@ -162,6 +175,7 @@ export async function startWorkbenchAgents(repos, {
         });
         pids.push(proc.pid);
         workerProcs.push({ proc, repo, port, pid: proc.pid });
+        emitBus(bus, 'W_agent_started', { agent_slug: 'worker', port, pid: proc.pid, repo: repo.name });
         process.stderr.write(`[workbench] agent_started slug=worker port=${port} pid=${proc.pid} repo=${repo.name}\n`);
     }
 
@@ -179,6 +193,7 @@ export async function startWorkbenchAgents(repos, {
             card = await probeAgentCard(target.url);
         }
         probes.push({ ...target, ok: card.ok, httpStatus: card.httpStatus, error: card.error ?? null });
+        if (card.ok) emitBus(bus, 'W_sandbox_ready', { agent_slug: target.slug, port: target.port, repo: target.repo ?? null, ok: true });
         const status = card.ok ? '✓' : '✗';
         const repoTag = target.repo ? ` repo=${target.repo}` : '';
         process.stderr.write(`[workbench] agent_probe ${status} slug=${target.slug} port=${target.port}${repoTag} ${card.ok ? 'healthy' : (card.error || 'failed')}\n`);
@@ -218,46 +233,76 @@ export function teardownWorkbenchAgents(agents) {
     process.stderr.write(`[workbench] discovery_complete teardown killed ${all.length} process(es)\n`);
 }
 
-// ─── 1.5 — runDiscover (the CLI command handler) ───────────────────────────
+// ─── 1.5 — runDiscovery (shared core) ───────────────────────────────────────
 
 /**
- * `bahulamCli-dev workbench discover` — one-shot discover + register + spawn + probe + teardown.
- * Prints a summary table. Does NOT open a TUI (that's Phase 3).
- *
- * @param {string[]} argv
- * @returns {Promise<number>} exit code
+ * Core discovery flow: discover → register → spawn → probe.
+ * Emits typed events to `bus` (when given) and, unless `quiet`, logfmt to stderr.
+ * Does NOT tear down — caller owns teardown so the TUI can show "ready" first.
  */
-export async function runWorkbenchDiscover(argv = []) {
-    const cwd = process.cwd();
+async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
+    const log = quiet ? () => {} : (msg) => process.stderr.write(msg);
 
-    process.stderr.write(`[workbench] discovery starting from ${cwd}\n`);
+    log(`[workbench] discovery starting from ${cwd}\n`);
 
     // Step 1: discover repos
     const repos = discoverRepos(cwd);
     if (repos.length === 0) {
-        process.stderr.write(`[workbench] No git repositories found at or one level below ${cwd}\n`);
-        return 1;
+        log(`[workbench] No git repositories found at or one level below ${cwd}\n`);
+        emitBus(bus, 'W_discovery_complete', { repos_found: 0, agents_started: 0, orchestrator_port: 8777, all_healthy: false });
+        return { repos, agents: null, allHealthy: false };
     }
     for (const repo of repos) {
-        process.stderr.write(`[workbench] repo_discovered root=${repo.root} name=${repo.name} hash=${repo.hash}\n`);
+        log(`[workbench] repo_discovered root=${repo.root} name=${repo.name} hash=${repo.hash}\n`);
+        emitBus(bus, 'W_repo_discovered', { name: repo.name, root: repo.root, hash: repo.hash });
     }
-    process.stderr.write(`[workbench] discovery_complete repos_found=${repos.length}\n`);
 
     // Step 2: register (idempotent)
-    const registrations = registerDiscoveredRepos(repos);
-    const newCount = registrations.filter(r => r.isNew).length;
-    process.stderr.write(`[workbench] registration_complete total=${registrations.length} new=${newCount}\n`);
+    const registrations = registerDiscoveredRepos(repos, { bus });
+    const newCount = registrations.filter((r) => r.isNew).length;
+    log(`[workbench] registration_complete total=${registrations.length} new=${newCount}\n`);
 
     // Step 3: spawn agents + probe
     let agents;
     try {
-        agents = await startWorkbenchAgents(repos);
+        agents = await startWorkbenchAgents(repos, { bus });
     } catch (error) {
-        process.stderr.write(`[workbench] ✗ Agent startup failed: ${error.message}\n`);
-        return 1;
+        log(`[workbench] ✗ Agent startup failed: ${error.message}\n`);
+        emitBus(bus, 'W_discovery_complete', { repos_found: repos.length, agents_started: 0, orchestrator_port: 8777, all_healthy: false });
+        return { repos, agents: null, allHealthy: false, error };
     }
 
-    // Step 4: print summary
+    emitBus(bus, 'W_discovery_complete', {
+        repos_found: repos.length,
+        agents_started: agents.pids.length,
+        orchestrator_port: agents.orchestrator?.port ?? 8777,
+        all_healthy: agents.allHealthy,
+    });
+    log(`[workbench] discovery_complete repos_found=${repos.length} agents_started=${agents.pids.length} all_healthy=${agents.allHealthy}\n`);
+
+    return { repos, agents, allHealthy: agents.allHealthy };
+}
+
+// ─── 1.6 — CLI command handler ──────────────────────────────────────────────
+
+/**
+ * `bahulamCli-dev workbench discover [--tui | --plain]`
+ *  - `--tui`: render the live discovery checklist (Ink). Falls back to logfmt when no TTY/Ink.
+ *  - otherwise: one-shot logfmt + summary table, then teardown.
+ */
+export async function runWorkbenchDiscover(argv = []) {
+    const cwd = process.cwd();
+    if (argv.includes('--tui') && process.stdout.isTTY) {
+        return tuiDiscover(cwd);
+    }
+    return logfmtDiscover(cwd);
+}
+
+/** Non-interactive logfmt + summary table path (tears down at the end). */
+async function logfmtDiscover(cwd) {
+    const { repos, agents, allHealthy } = await runDiscovery(cwd, { bus: null, quiet: false });
+    if (!agents) return 1;
+
     const lines = [
         '',
         '  ┌─────────────────────────────────────────────────────────────────────┐',
@@ -272,15 +317,38 @@ export async function runWorkbenchDiscover(argv = []) {
         lines.push(`  │ ${p.slug.padEnd(12)} │ ${String(p.port).padEnd(8)} │ ${status.padEnd(6)} │ ${repo.padEnd(33)} │`);
     }
     lines.push('  └──────────────┴──────────┴────────┴───────────────────────────────────┘');
-    lines.push(`  repos_found=${repos.length} agents_started=${agents.pids.length} all_healthy=${agents.allHealthy}`);
+    lines.push(`  repos_found=${repos.length} agents_started=${agents.pids.length} all_healthy=${allHealthy}`);
     lines.push('');
     process.stdout.write(lines.join('\n') + '\n');
 
-    // Step 5: teardown (this is a one-shot test command)
     teardownWorkbenchAgents(agents);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return allHealthy ? 0 : 1;
+}
 
-    // Brief wait for ports to release
-    await new Promise(resolve => setTimeout(resolve, 500));
+/** Interactive Ink discovery-checklist path. Degrades to logfmt when Ink is unavailable. */
+async function tuiDiscover(cwd) {
+    const bus = new EventBus();
+    const store = createStore();
+    store.discovery.active = true;
 
-    return agents.allHealthy ? 0 : 1;
+    const app = await createInteractiveApp({ store, stdout: process.stdout, stderr: process.stderr, stdin: process.stdin });
+    if (app.mode !== 'ink') {
+        app.close?.();
+        return logfmtDiscover(cwd);
+    }
+
+    const unsub = attachBus(bus, (event) => { try { app.feed(event); } catch { /* ignore */ } });
+    const { agents, allHealthy } = await runDiscovery(cwd, { bus, quiet: true });
+
+    let exitCode = allHealthy ? 0 : 1;
+    if (agents) {
+        // Let the "ready" frame render briefly before teardown.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        teardownWorkbenchAgents(agents);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (typeof unsub?.unsubscribe === 'function') unsub.unsubscribe();
+    app.close?.();
+    return exitCode;
 }
