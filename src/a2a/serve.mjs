@@ -544,11 +544,15 @@ async function createServeExecutor(pluginRegistry, modelOptions, managed) {
 }
 
 function serveModelOptions(local, host) {
-    if (!local) {
-        return {
-            modelTransport: 'direct',
-            credentials: { apiKey: process.env.ANTHROPIC_API_KEY, openRouterKey: process.env.OPENROUTER_API_KEY },
-        };
+    const openRouterKey = process.env.OPENROUTER_API_KEY || null;
+    const anthropicKey = process.env.ANTHROPIC_API_KEY || null;
+    if (!local || openRouterKey || anthropicKey) {
+        // Direct substrate: non-local serve always; local serve also when a
+        // provider key is present. In the isolated dev env the host `serve`
+        // process has no gateway service token and `bahulam login` targets
+        // prod, so the provider key is the one usable credential — mirroring
+        // `workbench send` / `--direct`.
+        return { modelTransport: 'direct', credentials: { apiKey: anthropicKey, openRouterKey } };
     }
     const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
     const gatewayUrl = resolveGatewayUrl();
