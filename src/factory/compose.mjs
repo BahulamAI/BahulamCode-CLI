@@ -91,8 +91,6 @@ function openSandboxServiceText(buildContextPath) {
       WORKSPACE_PATH: "/tmp/opensandbox-workspace"
     volumes:
       - "/tmp/opensandbox-workspace:/tmp/opensandbox-workspace"
-    depends_on:
-      - opensandbox
 
 `;
 }
