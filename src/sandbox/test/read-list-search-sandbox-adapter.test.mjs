@@ -45,7 +45,18 @@ test('runReadInSandbox: full read -> cat <rel>', async () => {
     assert.equal(r.success, true);
     assert.equal(r.output, 'line1\nline2');
     assert.equal(r._tool, 'read_file');
+    assert.equal(r.content, 'line1\nline2');
+    assert.equal(r.relative_path, 'stats.mjs');
     assert.equal(received().command, "cat './stats.mjs'");
+});
+
+test('read_file accepts path alias and search_code accepts query alias', async () => {
+    const { fn, received } = stubRun({ out: 'match' });
+    const read = await runReadInSandbox({ path: 'stats.mjs' }, SANDBOX, { runSandboxCommand: fn });
+    assert.equal(read.success, true);
+    const search = await runSearchInSandbox({ query: 'needle' }, SANDBOX, { runSandboxCommand: fn });
+    assert.equal(search.success, true);
+    assert.match(received().command, /'needle'/);
 });
 
 test('runReadInSandbox: start+end -> sed range', async () => {
@@ -99,6 +110,7 @@ test('runListInSandbox: find command + maps list', async () => {
     const r = await runListInSandbox({ path: '/repo' }, SANDBOX, { runSandboxCommand: fn });
     assert.equal(r.success, true);
     assert.equal(r.output, 'a.js\nb.js');
+    assert.deepEqual(r.files, ['a.js', 'b.js']);
     assert.match(received().command, /^find '\.' -type f/);
     assert.match(received().command, /node_modules/);
 });

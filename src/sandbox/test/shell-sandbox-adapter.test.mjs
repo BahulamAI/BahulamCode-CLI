@@ -50,6 +50,18 @@ test('runShellInSandbox: routes command through runSandboxCommand and maps resul
     assert.equal(received.agentSlug, 'worker');
 });
 
+test('runShellInSandbox honors an in-repo cwd and rejects an outside cwd', async () => {
+    let received = null;
+    const stub = async opts => { received = opts; return { status: 'pass', exit_code: 0, stdout_tail_16k: 'ok', stderr_tail_16k: '' }; };
+    const sandbox = { cwd: '/repo', composeFile: '/repo/docker-compose.yml', manager: 'M', agentId: 'a' };
+    await runShellInSandbox({ command: 'pwd', cwd: '/repo/a b' }, sandbox, { runSandboxCommand: stub });
+    assert.equal(received.command, "cd './a b' && pwd");
+    received = null;
+    const result = await runShellInSandbox({ command: 'pwd', cwd: '/outside' }, sandbox, { runSandboxCommand: stub });
+    assert.equal(result.success, false);
+    assert.equal(received, null);
+});
+
 test('runShellInSandbox: empty command → error, no call', async () => {
     let called = false;
     const stub = async () => { called = true; return {}; };

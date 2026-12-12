@@ -22,9 +22,14 @@ import { runSandboxCommand as _runSandboxCommand } from '../factory/sandbox-exec
  */
 export async function runShellInSandbox(args, sandbox, deps = {}) {
     const runSandbox = deps.runSandboxCommand || _runSandboxCommand;
-    const command = String(args?.command || '').trim();
+    let command = String(args?.command || '').trim();
     if (!command) {
         return { success: false, output: 'Error: shell requires a command.', _tool: 'shell' };
+    }
+    if (args?.cwd) {
+        const relCwd = toRepoRelative(String(args.cwd), sandbox.cwd);
+        if (relCwd === null) return { success: false, output: 'Error: shell cwd is outside the repository.', _tool: 'shell' };
+        if (relCwd !== '.') command = `cd ${sandboxPath(relCwd)} && ${command}`;
     }
 
     try {
@@ -119,6 +124,11 @@ async function runSandboxReadCommand(command, sandbox, deps, toolName) {
         });
         const mapped = mapEvidenceToToolResult(evidence);
         mapped._tool = toolName;
+        if (toolName === 'read_file' && mapped.success) {
+            mapped.content = String(evidence.stdout_tail_16k ?? '');
+            mapped._output_type = 'file_content';
+            mapped._total_lines = mapped.content ? mapped.content.split('\n').length : 0;
+        }
         return mapped;
     } catch (err) {
         return { success: false, output: `Sandbox error: ${err?.message || err}`, _tool: toolName };
@@ -127,7 +137,7 @@ async function runSandboxReadCommand(command, sandbox, deps, toolName) {
 
 /** read_file -> `cat <rel>` (or `sed`/`tail` for a range). */
 export async function runReadInSandbox(args, sandbox, deps = {}) {
-    const filePath = String(args?.file_path || '').trim();
+    const filePath = String(args?.file_path || args?.path || '').trim();
     if (!filePath) return { success: false, output: 'Error: file_path is required', _tool: 'read_file' };
     const rel = toRepoRelative(filePath, sandbox.cwd);
     if (rel === null) return { success: false, output: `Error: File not found (outside repository): ${filePath}`, _tool: 'read_file' };
@@ -151,6 +161,7 @@ export async function runReadInSandbox(args, sandbox, deps = {}) {
     }
 
     const result = await runSandboxReadCommand(command, sandbox, deps, 'read_file');
+    if (result.success) result.relative_path = rel;
     if (result.success && result.output === '(no output)') {
         result.output = '[File exists but is empty]';
     }
@@ -165,12 +176,16 @@ export async function runListInSandbox(args, sandbox, deps = {}) {
     const command = `find ${sandboxPath(rel)} -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | head -300`;
     const result = await runSandboxReadCommand(command, sandbox, deps, 'list_files');
     if (result.success && result.output === '(no output)') result.output = 'No matches found.';
+    if (result.success) {
+        result.files = result.output === 'No matches found.' ? [] : result.output.split('\n').filter(Boolean).map(file => file.replace(/^\.\//, ''));
+        if (result.files.length) result.output = result.files.join('\n');
+    }
     return result;
 }
 
 /** search_code -> `grep -rnE <pattern> <rel>`. */
 export async function runSearchInSandbox(args, sandbox, deps = {}) {
-    const pattern = String(args?.pattern || '').trim();
+    const pattern = String(args?.query || args?.pattern || '').trim();
     if (!pattern) return { success: false, output: 'Error: pattern is required', _tool: 'search_code' };
     const dir = String(args?.path || '.').trim() || '.';
     const rel = toRepoRelative(dir, sandbox.cwd);
@@ -178,5 +193,9 @@ export async function runSearchInSandbox(args, sandbox, deps = {}) {
     const command = `grep -rnE -- ${quoteShell(pattern)} ${sandboxPath(rel)} 2>/dev/null | head -300`;
     const result = await runSandboxReadCommand(command, sandbox, deps, 'search_code');
     if (result.success && result.output === '(no output)') result.output = 'No matches found.';
+    if (result.success) {
+        result.output = result.output.replace(/^\.\//gm, '');
+        result._method = result.output === 'No matches found.' ? 'none' : 'rg';
+    }
     return result;
 }
