@@ -125,7 +125,63 @@ export function registerDiscoveredRepos(repos, {
     return results;
 }
 
-// ─── 1.3 — startWorkbenchAgents(repos) ─────────────────────────────────────
+// ─── 1.3 — ensureRepoWorkstationInit (auto-init OpenSandbox) ─────────────
+
+const DEFAULT_OPENSANDBOX_BUILD_CONTEXT =
+    '/home/uday/work/axplusb/task/workspace/repo_dev/Bahulam-OpenSandbox';
+
+/**
+ * A repo is sandbox-executable when it has the workstation server.toml AND an
+ * `opensandbox` service in its compose — i.e. `workbench init` has been run.
+ */
+export function repoHasWorkstation(root) {
+    const serverToml = path.join(root, 'config', 'opensandbox', 'server.toml');
+    if (!fs.existsSync(serverToml)) return false;
+    const composeFile = ['docker-compose.yml', 'compose.yml', 'compose.yaml']
+        .map((f) => path.join(root, f))
+        .find((f) => fs.existsSync(f));
+    if (!composeFile) return false;
+    return /^\s{2}opensandbox:\s*$/m.test(fs.readFileSync(composeFile, 'utf8'));
+}
+
+/**
+ * Auto-init the workstation for a discovered repo that lacks it — compose
+ * injection + server.toml write, NON-interactively (no docker up, no health,
+ * no index). Best-effort: failures are reported, never fatal to the session.
+ */
+export async function ensureRepoWorkstationInit(root, { quiet = false } = {}) {
+    if (repoHasWorkstation(root)) {
+        return { initialized: false, reason: 'already-configured' };
+    }
+    const { runWorkbenchInit } = await import('../factory/index.mjs');
+    const {
+        OPENSANDBOX_BUILD_CONTEXT_ENV,
+        OPENSANDBOX_HOST_PORT_ENV,
+    } = await import('../factory/compose.mjs');
+    const prevBuild = process.env[OPENSANDBOX_BUILD_CONTEXT_ENV];
+    const prevPort = process.env[OPENSANDBOX_HOST_PORT_ENV];
+    if (!process.env[OPENSANDBOX_BUILD_CONTEXT_ENV]) {
+        process.env[OPENSANDBOX_BUILD_CONTEXT_ENV] = DEFAULT_OPENSANDBOX_BUILD_CONTEXT;
+    }
+    if (!process.env[OPENSANDBOX_HOST_PORT_ENV]) {
+        process.env[OPENSANDBOX_HOST_PORT_ENV] = '8091';
+    }
+    try {
+        await runWorkbenchInit(['--dir', root, '--skip-start', '--skip-health', '--skip-index']);
+        if (!quiet) process.stderr.write(`[workbench] workstation_init ok repo=${path.basename(root)}\n`);
+        return { initialized: true };
+    } catch (error) {
+        if (!quiet) process.stderr.write(`[workbench] workstation_init fail repo=${path.basename(root)} error=${error.message}\n`);
+        return { initialized: false, error: error.message };
+    } finally {
+        if (prevBuild === undefined) delete process.env[OPENSANDBOX_BUILD_CONTEXT_ENV];
+        else process.env[OPENSANDBOX_BUILD_CONTEXT_ENV] = prevBuild;
+        if (prevPort === undefined) delete process.env[OPENSANDBOX_HOST_PORT_ENV];
+        else process.env[OPENSANDBOX_HOST_PORT_ENV] = prevPort;
+    }
+}
+
+// ─── 1.4 — startWorkbenchAgents(repos) ─────────────────────────────────────
 
 /**
  * Spawn orchestrator + one worker per discovered repo, probe all cards.
@@ -274,6 +330,14 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     const registrations = registerDiscoveredRepos(repos, { bus });
     const newCount = registrations.filter((r) => r.isNew).length;
     log(`[workbench] registration_complete total=${registrations.length} new=${newCount}\n`);
+
+    // Step 2.5: auto-init workstation (compose + server.toml) for un-init'd repos
+    for (const repo of repos) {
+        const init = await ensureRepoWorkstationInit(repo.root, { quiet });
+        if (init.initialized) {
+            emitBus(bus, 'W_repo_discovered', { name: repo.name, root: repo.root, hash: repo.hash, initialized: true });
+        }
+    }
 
     // Step 3: spawn agents + probe
     let agents;
