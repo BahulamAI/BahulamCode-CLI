@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { PersistentWrapperSession } from '../wrapper-client.mjs';
+import { SessionSandboxManager } from '../sandbox-manager.mjs';
 
 function makeChild() {
     const child = new EventEmitter();
@@ -93,4 +94,68 @@ test('exec() forwards output_chunk NDJSON to onChunk', async () => {
     assert.equal(chunks[0].payload, 'hello');
     assert.equal(envelope.sandbox_id, 'sbx-2');
     session.close();
+});
+
+test('manager serializes concurrent calls for one agent into one wrapper', async () => {
+    let spawned = 0;
+    const spawnFactory = () => {
+        spawned += 1;
+        const child = makeChild();
+        child.stdin.on('data', data => {
+            if (!data.toString().startsWith('{')) return;
+            const record = JSON.parse(data.toString());
+            setTimeout(() => child.stdout.write(JSON.stringify({
+                sandbox_id: 'same-sandbox', exit_code: 0, status: 'passed',
+                stdout: record.command, stderr: '', duration_ms: 1,
+            }) + '\n'), 5);
+        });
+        return child;
+    };
+    const manager = new SessionSandboxManager({ persistent: true, spawnFactory });
+    try {
+        const opts = { agentId: 'one', agentSlug: 'worker', composeFile: '/tmp/dc.yml', archive: Buffer.from('x') };
+        const [a, b] = await Promise.all([
+            manager.exec({ ...opts, command: 'first' }),
+            manager.exec({ ...opts, command: 'second' }),
+        ]);
+        assert.equal(spawned, 1);
+        assert.equal(a.stdout_tail_16k, 'first');
+        assert.equal(b.stdout_tail_16k, 'second');
+    } finally { manager.stopAll(); }
+});
+
+test('manager never retries an uncertain mid-call failure as one-shot', async () => {
+    let spawned = 0;
+    const spawnFactory = () => {
+        spawned += 1;
+        const child = makeChild();
+        child.stdin.on('data', data => {
+            if (data.toString().startsWith('{')) setImmediate(() => child.emit('close', 1));
+        });
+        return child;
+    };
+    const manager = new SessionSandboxManager({ persistent: true, spawnFactory });
+    try {
+        await assert.rejects(manager.exec({ agentId: 'one', agentSlug: 'worker', composeFile: '/tmp/dc.yml', archive: Buffer.from('x'), command: 'may-write', spawnFactory }));
+        assert.equal(spawned, 1);
+    } finally { manager.stopAll(); }
+});
+
+test('persistent timeout closes the session before another command can reuse it', async () => {
+    const child = makeChild();
+    const session = new PersistentWrapperSession({ composeFile: '/tmp/dc.yml', archive: Buffer.from('x'), spawnFactory: () => child, deadlineMs: 10 });
+    await session.start();
+    await assert.rejects(session.exec('hang'), /deadline exceeded/);
+    await assert.rejects(session.exec('next'), /unavailable/);
+});
+
+test('caller cancellation closes the persistent session', async () => {
+    const child = makeChild();
+    const session = new PersistentWrapperSession({ composeFile: '/tmp/dc.yml', archive: Buffer.from('x'), spawnFactory: () => child });
+    await session.start();
+    const controller = new AbortController();
+    const pending = session.exec('hang', {}, null, controller.signal);
+    controller.abort();
+    await assert.rejects(pending);
+    await assert.rejects(session.exec('next'), /unavailable/);
 });

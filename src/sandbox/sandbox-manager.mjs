@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { runWrapperCommand, PersistentWrapperSession } from './wrapper-client.mjs';
+import { runWrapperCommand, PersistentWrapperSession, WrapperUnavailableError } from './wrapper-client.mjs';
 import { translateWrapperStatus, terminalReasonFor, isTypedStatus } from './typed-status-bridge.mjs';
 import { publishRecord, RECORDS, EVENTS } from './bus-bridge.mjs';
 
@@ -40,6 +40,8 @@ export class SessionSandboxManager {
         this.spawnFactory = spawnFactory;
         this._assignments = new Map();
         this._persistent = new Map();
+        this._queues = new Map();
+        this._closed = false;
         this._destroyed = 0;
     }
 
@@ -69,7 +71,18 @@ export class SessionSandboxManager {
     }
 
     /** Execute one command inside the agent's session sandbox. Typed result. */
-    async exec({ agentId, agentSlug, composeFile, archive, command, signal, attempt = 1, bumpToMemoryMib = null, parentMessageId = null, callId = null, onChunk = null, runId = '', spawnFactory } = {}) {
+    exec(opts = {}) {
+        const key = String(opts.agentId ?? '');
+        const previous = this._queues.get(key) ?? Promise.resolve();
+        const result = previous.then(() => this._execOne(opts));
+        const tail = result.catch(() => {});
+        this._queues.set(key, tail);
+        tail.finally(() => { if (this._queues.get(key) === tail) this._queues.delete(key); });
+        return result;
+    }
+
+    async _execOne({ agentId, agentSlug, composeFile, archive, command, signal, attempt = 1, bumpToMemoryMib = null, parentMessageId = null, callId = null, onChunk = null, runId = '', spawnFactory } = {}) {
+        if (this._closed) throw new WrapperUnavailableError();
         if (!agentId) throw new Error('Sandbox execution requires a registered agent id.');
         if (bumpToMemoryMib !== null && bumpToMemoryMib !== OOM_BUMP_MEMORY_MIB) {
             throw new Error(`Only the one-shot OOM bump (${OOM_BUMP_MEMORY_MIB} MiB) is supported.`);
@@ -113,7 +126,7 @@ export class SessionSandboxManager {
             let envelope;
             let chunkLines;
             const persistentResult = this.persistent
-                ? await this._execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory })
+                ? await this._execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory, signal })
                 : null;
             if (persistentResult) {
                 envelope = persistentResult.envelope;
@@ -197,6 +210,7 @@ export class SessionSandboxManager {
 
     /** Destroy every assigned session sandbox (AC-18 teardown counter). */
     stopAll() {
+        this._closed = true;
         const total = this._assignments.size;
         for (const assignment of this._assignments.values()) {
             this._publishDestroyed(assignment);
@@ -215,7 +229,7 @@ export class SessionSandboxManager {
      * `null` (to fall back to the one-shot path) when persistence is
      * unavailable or the session dies mid-call.
      */
-    async _execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory }) {
+    async _execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory, signal }) {
         const key = assignment.agentId;
         let session = this._persistent.get(key);
         try {
@@ -229,12 +243,14 @@ export class SessionSandboxManager {
             return null;
         }
         try {
-            const { envelope, chunkLines } = await session.exec(command, runContext, handleChunk);
+            const { envelope, chunkLines } = await session.exec(command, runContext, handleChunk, signal);
             return { envelope, chunkLines };
-        } catch {
+        } catch (error) {
             try { session.close(); } catch { /* ignore */ }
             this._persistent.delete(key);
-            return null;
+            // The command may already have run. Retrying it one-shot can
+            // duplicate writes, so surface the uncertain failure to caller.
+            throw error;
         }
     }
 
@@ -244,7 +260,9 @@ export class SessionSandboxManager {
     _expireStale() {
         const limit = this.now() - this.ttlMs;
         for (const [id, assignment] of this._assignments) {
-            if (assignment.lastUsedAt < limit) this._assignments.delete(id);
+            if (assignment.lastUsedAt < limit && !assignment.activeCallId) {
+                this.stop(id);
+            }
         }
     }
 

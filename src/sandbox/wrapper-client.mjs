@@ -226,11 +226,12 @@ export class PersistentWrapperSession {
     #current = null;   // { onChunk, resolve, reject, noise:[] }
     #settled = false;
 
-    constructor({ composeFile, archive, env = process.env, spawnFactory = spawn }) {
+    constructor({ composeFile, archive, env = process.env, spawnFactory = spawn, deadlineMs = WRAPPER_DEADLINE_MS }) {
         this.composeFile = composeFile;
         this.archive = archive;
         this.env = env;
         this.spawnFactory = spawnFactory || spawn;
+        this.deadlineMs = deadlineMs;
     }
 
     /** Spawn `workbench.py --serve` and upload the repo archive (framed). */
@@ -262,20 +263,22 @@ export class PersistentWrapperSession {
     }
 
     /** Run one command over the persistent session; resolve with the envelope. */
-    exec(command, runContext = {}, onChunk = null) {
+    exec(command, runContext = {}, onChunk = null, signal = null) {
         if (!this.#child || this.#settled) return Promise.reject(new WrapperUnavailableError());
+        if (signal?.aborted) return Promise.reject(new WrapperUnavailableError());
         return new Promise((resolve, reject) => {
             if (this.#current) { reject(new WrapperProtocolError('overlapping persistent exec')); return; }
-            this.#current = { onChunk, resolve, reject, noise: [] };
+            const abort = () => { this.#resolveCurrentError(new WrapperUnavailableError()); this.close(); };
+            this.#current = { onChunk, resolve, reject, noise: [], signal, abort };
+            signal?.addEventListener('abort', abort, { once: true });
 
             // per-command client deadline, mirroring the one-shot wrapper deadline
             const deadline = setTimeout(() => {
                 if (this.#current) {
-                    const cur = this.#current;
-                    this.#current = null;
-                    cur.reject(new WrapperTimeoutError());
+                    this.#resolveCurrentError(new WrapperTimeoutError());
+                    this.close();
                 }
-            }, WRAPPER_DEADLINE_MS);
+            }, this.deadlineMs);
             deadline.unref?.();
             this.#current.deadline = deadline;
 
@@ -286,7 +289,7 @@ export class PersistentWrapperSession {
                 tool_call_id: String(runContext.tool_call_id ?? ''),
             });
             try { this.#child.stdin.write(record + '\n'); }
-            catch (error) { this.#clearCurrent(); reject(error); }
+            catch (error) { this.#resolveCurrentError(error); this.close(); }
         });
     }
 
@@ -297,8 +300,11 @@ export class PersistentWrapperSession {
         const child = this.#child;
         this.#child = null;
         try { child.stdin.end(); } catch { /* already closed */ }
+        const interrupt = setTimeout(() => { try { child.kill('SIGINT'); } catch { /* gone */ } }, 1000);
+        interrupt.unref?.();
         const kill = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 5000);
         kill.unref?.();
+        child.once('close', () => { clearTimeout(interrupt); clearTimeout(kill); });
         this.#abortAll(new WrapperUnavailableError());
     }
 
@@ -308,6 +314,11 @@ export class PersistentWrapperSession {
         const joined = channel === 'stdout' ? this.#stdoutRest : this.#stderrRest;
         const lines = joined.split('\n');
         const tail = lines.pop();
+        if (Buffer.byteLength(tail, 'utf8') > MAX_STDOUT_BYTES || lines.some(line => Buffer.byteLength(line, 'utf8') > MAX_STDOUT_BYTES)) {
+            this.#resolveCurrentError(new WrapperOutputError());
+            this.close();
+            return;
+        }
         if (channel === 'stdout') this.#stdoutRest = tail;
         else this.#stderrRest = tail;
         for (const line of lines) this.#line(line, channel);
@@ -336,6 +347,7 @@ export class PersistentWrapperSession {
         if (!cur) return;
         this.#current = null;
         if (cur.deadline) clearTimeout(cur.deadline);
+        cur.signal?.removeEventListener('abort', cur.abort);
         cur.resolve(result);
     }
 
@@ -344,6 +356,7 @@ export class PersistentWrapperSession {
         if (!cur) return;
         this.#current = null;
         if (cur.deadline) clearTimeout(cur.deadline);
+        cur.signal?.removeEventListener('abort', cur.abort);
     }
 
     #abortAll(error) {
@@ -357,6 +370,7 @@ export class PersistentWrapperSession {
         if (!cur) return;
         this.#current = null;
         if (cur.deadline) clearTimeout(cur.deadline);
+        cur.signal?.removeEventListener('abort', cur.abort);
         cur.reject(error);
     }
 
