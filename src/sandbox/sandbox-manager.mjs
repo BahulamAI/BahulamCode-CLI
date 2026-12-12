@@ -81,13 +81,16 @@ export class SessionSandboxManager {
         return result;
     }
 
-    async _execOne({ agentId, agentSlug, composeFile, archive, command, signal, attempt = 1, bumpToMemoryMib = null, parentMessageId = null, callId = null, onChunk = null, runId = '', spawnFactory } = {}) {
+    async _execOne({ agentId, agentSlug, composeFile, archive, revision = null, command, signal, attempt = 1, bumpToMemoryMib = null, parentMessageId = null, callId = null, onChunk = null, runId = '', spawnFactory } = {}) {
         if (this._closed) throw new WrapperUnavailableError();
         if (!agentId) throw new Error('Sandbox execution requires a registered agent id.');
         if (bumpToMemoryMib !== null && bumpToMemoryMib !== OOM_BUMP_MEMORY_MIB) {
             throw new Error(`Only the one-shot OOM bump (${OOM_BUMP_MEMORY_MIB} MiB) is supported.`);
         }
+        const prior = this._assignments.get(String(agentId));
+        if (revision && prior?.revision && prior.revision !== revision) this.stop(agentId);
         const assignment = this.acquire(agentId, { agentSlug });
+        if (revision) assignment.revision = revision;
         if (bumpToMemoryMib === OOM_BUMP_MEMORY_MIB) assignment.memoryMib = bumpToMemoryMib;
 
         const id = callId ?? randomUUID();

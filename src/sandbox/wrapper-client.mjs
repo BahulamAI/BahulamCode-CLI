@@ -279,7 +279,6 @@ export class PersistentWrapperSession {
                     this.close();
                 }
             }, this.deadlineMs);
-            deadline.unref?.();
             this.#current.deadline = deadline;
 
             const record = JSON.stringify({

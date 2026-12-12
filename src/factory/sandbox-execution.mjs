@@ -58,6 +58,7 @@ export async function runSandboxCommand({
         agentSlug,
         composeFile: path.resolve(composeFile),
         archive,
+        revision,
         command,
         signal,
         attempt,

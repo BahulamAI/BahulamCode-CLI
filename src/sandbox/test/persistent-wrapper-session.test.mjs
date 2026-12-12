@@ -124,6 +124,30 @@ test('manager serializes concurrent calls for one agent into one wrapper', async
     } finally { manager.stopAll(); }
 });
 
+test('a new pinned revision replaces the persistent sandbox', async () => {
+    let spawned = 0;
+    const spawnFactory = () => {
+        spawned += 1;
+        const child = makeChild();
+        child.stdin.on('data', data => {
+            if (!data.toString().startsWith('{')) return;
+            child.stdout.write(JSON.stringify({
+                sandbox_id: `sandbox-${spawned}`, exit_code: 0, status: 'passed',
+                stdout: 'ok', stderr: '', duration_ms: 1,
+            }) + '\n');
+        });
+        return child;
+    };
+    const manager = new SessionSandboxManager({ persistent: true, spawnFactory });
+    try {
+        const opts = { agentId: 'one', agentSlug: 'worker', composeFile: '/tmp/dc.yml', archive: Buffer.from('x'), command: 'pwd' };
+        const first = await manager.exec({ ...opts, revision: 'rev-a' });
+        const second = await manager.exec({ ...opts, revision: 'rev-b' });
+        assert.equal(spawned, 2);
+        assert.notEqual(first.sandbox_id, second.sandbox_id);
+    } finally { manager.stopAll(); }
+});
+
 test('manager never retries an uncertain mid-call failure as one-shot', async () => {
     let spawned = 0;
     const spawnFactory = () => {
