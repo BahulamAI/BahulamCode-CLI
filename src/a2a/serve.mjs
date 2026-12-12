@@ -74,7 +74,7 @@ let observe = () => {};
         const preflight = await runGatewayTokenPreflight({ gatewayUrl: resolveGatewayUrl() });
         emit(`[bahulam:a2a] AC-B1 pre-flight: gateway=${preflight.gatewayReachable} token_valid=${preflight.tokenValid} (results only)`);
     }
-    const sandboxManager = sandboxCompose && agent === 'worker' ? new SessionSandboxManager() : null;
+    const sandboxManager = sandboxCompose && agent === 'worker' ? new SessionSandboxManager({ persistent: true }) : null;
     const modelOptions = serveModelOptions(local, host);
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
@@ -315,6 +315,14 @@ let observe = () => {};
             // Q4=B: session sandboxes are destroyed at agent stop (AC-18).
             if (sandboxManager) sandboxManager.stopAll();
         });
+        // Prompt teardown on signal: close the persistent wrapper + HTTP server
+        // immediately (otherwise the persistent `docker compose run` child is
+        // orphaned until stdin EOF propagates after the parent exits).
+        const shutdown = () => {
+            try { if (sandboxManager) sandboxManager.stopAll(); } catch { /* best-effort */ }
+            try { server.close(); } catch { /* not listening */ }
+        };
+        for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(sig, shutdown);
     });
 }
 

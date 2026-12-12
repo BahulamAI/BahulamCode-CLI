@@ -210,3 +210,159 @@ export async function runWrapperCommand({
         child.stdin.end(archive);
     });
 }
+
+/**
+ * Persistent wrapper session (M4): reuse ONE OpenSandbox FactorySession across
+ * multiple commands. The wrapper runs `workbench.py --serve`, which reads the
+ * repo archive once, initializes one session, then loops over newline-delimited
+ * JSON command records, emitting one wrapper-response/v1 per command. This
+ * client keeps the `docker compose run` process + its stdin pipe alive and
+ * demultiplexes the responses.
+ */
+export class PersistentWrapperSession {
+    #child = null;
+    #stdoutRest = '';
+    #stderrRest = '';
+    #current = null;   // { onChunk, resolve, reject, noise:[] }
+    #settled = false;
+
+    constructor({ composeFile, archive, env = process.env, spawnFactory = spawn }) {
+        this.composeFile = composeFile;
+        this.archive = archive;
+        this.env = env;
+        this.spawnFactory = spawnFactory || spawn;
+    }
+
+    /** Spawn `workbench.py --serve` and upload the repo archive (framed). */
+    start() {
+        return new Promise((resolve, reject) => {
+            const child = this.spawnFactory('docker', [
+                'compose', '-f', this.composeFile, 'run', '--rm', '-T', '--no-deps',
+                'wrapper', 'python', '-m', 'opensandbox_wrapper.workbench', '--serve',
+            ], { windowsHide: true, env: { ...this.env, PYTHONUNBUFFERED: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+            this.#child = child;
+            child.stdin.on('error', () => {});
+            child.stdout.on('data', chunk => this.#feed(chunk, 'stdout'));
+            child.stderr.on('data', chunk => this.#feed(chunk, 'stderr'));
+            child.once('error', error => this.#abortAll(new WrapperExitError(error.message)));
+            child.once('close', () => this.#onClose());
+
+            const lenBuf = Buffer.alloc(4);
+            lenBuf.writeUInt32BE(this.archive.length, 0);
+            try {
+                child.stdin.write(lenBuf);
+                child.stdin.write(this.archive);
+            } catch (error) {
+                this.#settled = true;
+                reject(error);
+                return;
+            }
+            resolve(this);
+        });
+    }
+
+    /** Run one command over the persistent session; resolve with the envelope. */
+    exec(command, runContext = {}, onChunk = null) {
+        if (!this.#child || this.#settled) return Promise.reject(new WrapperUnavailableError());
+        return new Promise((resolve, reject) => {
+            if (this.#current) { reject(new WrapperProtocolError('overlapping persistent exec')); return; }
+            this.#current = { onChunk, resolve, reject, noise: [] };
+
+            // per-command client deadline, mirroring the one-shot wrapper deadline
+            const deadline = setTimeout(() => {
+                if (this.#current) {
+                    const cur = this.#current;
+                    this.#current = null;
+                    cur.reject(new WrapperTimeoutError());
+                }
+            }, WRAPPER_DEADLINE_MS);
+            deadline.unref?.();
+            this.#current.deadline = deadline;
+
+            const record = JSON.stringify({
+                command: String(command),
+                run_id: String(runContext.run_id ?? ''),
+                agent_id: String(runContext.agent_id ?? ''),
+                tool_call_id: String(runContext.tool_call_id ?? ''),
+            });
+            try { this.#child.stdin.write(record + '\n'); }
+            catch (error) { this.#clearCurrent(); reject(error); }
+        });
+    }
+
+    /** Tear down the persistent wrapper (sandbox destroyed on stdin EOF). */
+    close() {
+        if (!this.#child || this.#settled) return;
+        this.#settled = true;
+        const child = this.#child;
+        this.#child = null;
+        try { child.stdin.end(); } catch { /* already closed */ }
+        const kill = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 5000);
+        kill.unref?.();
+        this.#abortAll(new WrapperUnavailableError());
+    }
+
+    #feed(text, channel) {
+        if (channel === 'stdout') this.#stdoutRest += text;
+        else this.#stderrRest += text;
+        const joined = channel === 'stdout' ? this.#stdoutRest : this.#stderrRest;
+        const lines = joined.split('\n');
+        const tail = lines.pop();
+        if (channel === 'stdout') this.#stdoutRest = tail;
+        else this.#stderrRest = tail;
+        for (const line of lines) this.#line(line, channel);
+    }
+
+    #line(line, channel) {
+        const cur = this.#current;
+        if (!cur) return;
+        const chunk = parseChunkEnvelope(line);
+        if (chunk) {
+            if (typeof cur.onChunk === 'function') { try { cur.onChunk(chunk); } catch { /* display-side */ } }
+            return;
+        }
+        if (channel === 'stdout') {
+            try {
+                const envelope = parseFinalResponseLine(line);
+                this.#resolveCurrent({ envelope, chunkLines: [], stderrNoise: cur.noise });
+            } catch { cur.noise.push(line); }
+        } else {
+            cur.noise.push(line);
+        }
+    }
+
+    #resolveCurrent(result) {
+        const cur = this.#current;
+        if (!cur) return;
+        this.#current = null;
+        if (cur.deadline) clearTimeout(cur.deadline);
+        cur.resolve(result);
+    }
+
+    #clearCurrent() {
+        const cur = this.#current;
+        if (!cur) return;
+        this.#current = null;
+        if (cur.deadline) clearTimeout(cur.deadline);
+    }
+
+    #abortAll(error) {
+        this.#settled = true;
+        const cur = this.#current;
+        if (cur) this.#resolveCurrentError(error);
+    }
+
+    #resolveCurrentError(error) {
+        const cur = this.#current;
+        if (!cur) return;
+        this.#current = null;
+        if (cur.deadline) clearTimeout(cur.deadline);
+        cur.reject(error);
+    }
+
+    #onClose() {
+        const wasSettled = this.#settled;
+        this.#settled = true;
+        if (this.#current && !wasSettled) this.#resolveCurrentError(new WrapperUnavailableError());
+    }
+}

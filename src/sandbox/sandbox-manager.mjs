@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { runWrapperCommand } from './wrapper-client.mjs';
+import { runWrapperCommand, PersistentWrapperSession } from './wrapper-client.mjs';
 import { translateWrapperStatus, terminalReasonFor, isTypedStatus } from './typed-status-bridge.mjs';
 import { publishRecord, RECORDS, EVENTS } from './bus-bridge.mjs';
 
@@ -32,11 +32,14 @@ export class SessionSandboxManager {
      * @param {object} [opts.spec] E_sandbox defaults {image, cpu, memoryMib}
      * @param {function} [opts.now]  injectable clock (tests)
      */
-    constructor({ ttlMs = SANDBOX_TTL_MS, spec = {}, now = Date.now } = {}) {
+    constructor({ ttlMs = SANDBOX_TTL_MS, spec = {}, now = Date.now, persistent = false, spawnFactory = null } = {}) {
         this.ttlMs = ttlMs;
         this.spec = { ...DEFAULT_SANDBOX_SPEC, ...spec };
         this.now = now;
+        this.persistent = persistent;
+        this.spawnFactory = spawnFactory;
         this._assignments = new Map();
+        this._persistent = new Map();
         this._destroyed = 0;
     }
 
@@ -91,26 +94,38 @@ export class SessionSandboxManager {
         });
 
         try {
-            const { envelope, chunkLines } = await runWrapperCommand({
-                composeFile, archive, command,
-                signal,
-                spawnFactory,
-                runContext: {
-                    run_id: runId,
-                    agent_id: assignment.agentId,
-                    tool_call_id: id,
-                    attempt,
-                },
-                onChunk: chunk => {
-                    publishRecord(EVENTS.TOOL_CALL_OUTPUT_CHUNK, {
-                        ts: chunk.ts || new Date().toISOString(),
-                        call_id: chunk.tool_call_id || id,
-                        stream: chunk.channel,
-                        chunk: chunk.payload,
-                    });
-                    if (typeof onChunk === 'function') onChunk(chunk);
-                },
-            });
+            const handleChunk = chunk => {
+                publishRecord(EVENTS.TOOL_CALL_OUTPUT_CHUNK, {
+                    ts: chunk.ts || new Date().toISOString(),
+                    call_id: chunk.tool_call_id || id,
+                    stream: chunk.channel,
+                    chunk: chunk.payload,
+                });
+                if (typeof onChunk === 'function') onChunk(chunk);
+            };
+            const runContext = {
+                run_id: runId,
+                agent_id: assignment.agentId,
+                tool_call_id: id,
+                attempt,
+            };
+
+            let envelope;
+            let chunkLines;
+            const persistentResult = this.persistent
+                ? await this._execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory })
+                : null;
+            if (persistentResult) {
+                envelope = persistentResult.envelope;
+                chunkLines = persistentResult.chunkLines;
+            } else {
+                const oneShot = await runWrapperCommand({
+                    composeFile, archive, command, signal, spawnFactory, runContext, onChunk: handleChunk,
+                });
+                envelope = oneShot.envelope;
+                chunkLines = oneShot.chunkLines;
+            }
+
             assignment.sandboxId = envelope.sandbox_id;
             assignment.lastUsedAt = this.now();
             const status = await translateWrapperStatus(envelope.status);
@@ -174,6 +189,8 @@ export class SessionSandboxManager {
         if (!assignment) return { agentId: id, destroyed: false };
         this._publishDestroyed(assignment);
         this._assignments.delete(id);
+        const pSession = this._persistent.get(id);
+        if (pSession) { try { pSession.close(); } catch { /* ignore */ } this._persistent.delete(id); }
         this._destroyed += 1;
         return { agentId: id, destroyed: true };
     }
@@ -188,7 +205,37 @@ export class SessionSandboxManager {
             this._assignments.delete(id);
             this._destroyed += 1;
         }
+        for (const session of this._persistent.values()) { try { session.close(); } catch { /* ignore */ } }
+        this._persistent.clear();
         return { destroyed: total, assignments: total };
+    }
+
+    /**
+     * Run one command via the agent's persistent wrapper session; returns
+     * `null` (to fall back to the one-shot path) when persistence is
+     * unavailable or the session dies mid-call.
+     */
+    async _execPersistent({ assignment, composeFile, archive, command, runContext, handleChunk, spawnFactory }) {
+        const key = assignment.agentId;
+        let session = this._persistent.get(key);
+        try {
+            if (!session) {
+                session = new PersistentWrapperSession({ composeFile, archive, spawnFactory: spawnFactory ?? this.spawnFactory });
+                await session.start();
+                this._persistent.set(key, session);
+            }
+        } catch {
+            this._persistent.delete(key);
+            return null;
+        }
+        try {
+            const { envelope, chunkLines } = await session.exec(command, runContext, handleChunk);
+            return { envelope, chunkLines };
+        } catch {
+            try { session.close(); } catch { /* ignore */ }
+            this._persistent.delete(key);
+            return null;
+        }
     }
 
     get size() { return this._assignments.size; }
