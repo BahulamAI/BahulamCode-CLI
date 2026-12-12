@@ -44,7 +44,7 @@ test('workbench repo add round-trips through the argv array and registers a row'
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-root-'));
   const addIo = captureIo();
   const addCode = await workbenchRepoVerb(
-    ['add', '--root', root, '--kind', 'documentation', '--access', 'read-only'],
+    ['add', '--root', root, '--root-kind', 'documentation', '--access', 'read-only'],
     addIo,
   );
   assert.equal(addCode, 0);

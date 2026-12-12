@@ -2,7 +2,15 @@ import { parseArgs } from 'node:util';
 import { readRecentRunEvents } from './run-journal.mjs';
 
 export function printWorkbenchLogs(args, write = console.log) {
-    const { values: filters } = parseArgs({ args, options: { task: { type: 'string' }, agent: { type: 'string' } } });
+    const { values: filters } = parseArgs({ args, options: {
+        task: { type: 'string' },
+        agent: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+    } });
+    if (filters.help) {
+        write('Usage: bahulam workbench logs [--task <id>] [--agent <id>]');
+        return;
+    }
     const history = readRecentRunEvents();
     const taskIds = new Set([filters.task]);
     for (const row of history) {

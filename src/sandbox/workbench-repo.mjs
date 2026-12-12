@@ -2,6 +2,12 @@ import {
     workbenchRepoAdd, workbenchRepoList, workbenchRepoUpdate, workbenchRepoRemove,
 } from './workbench-commands.mjs';
 
+// Re-export the concrete per-verb handlers so the cli-loop dispatch resolves
+// `workbenchRepoAdd|List|Update|Remove` and calls them with its parsed options
+// (--by-id/--by-hash, --root, --root-kind, --json) instead of falling back to
+// handleWorkbenchRepoCommand's own, incompatible raw-argv flag parsing.
+export { workbenchRepoAdd, workbenchRepoList, workbenchRepoUpdate, workbenchRepoRemove };
+
 /**
  * `workbench repo` command handler (AC-16). Consumed by the cli-loop shard's
  * verb dispatch (`workbenchRepoVerb` → `handleWorkbenchRepoCommand(argv, io)`).

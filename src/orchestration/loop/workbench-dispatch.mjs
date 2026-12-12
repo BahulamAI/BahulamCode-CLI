@@ -146,7 +146,7 @@ function renderRepoResult(opts, result, io) {
     return;
   }
   if (Array.isArray(result)) {
-    if (!result.length) io.err.write('(no registry rows)\n');
+    if (!result.length) { io.out.write('(no registered agents)\n'); return; }
     for (const row of result) {
       io.out.write(`${row.id}\t${row.kind}\t${row.agent_slug}\t${row.root_kind ?? '-'}\t${row.access ?? '-'}\t${row.sandbox_id ?? '-'}\n`);
     }
