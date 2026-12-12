@@ -57,6 +57,32 @@ test('start rejects when an older wrapper closes before ready', async () => {
     await assert.rejects(pending, /unavailable/);
 });
 
+test('manager falls back once when persistent startup is unavailable', async () => {
+    let spawned = 0;
+    const spawnFactory = () => {
+        spawned += 1;
+        const child = makeChild({ ready: false });
+        if (spawned === 1) setImmediate(() => child.emit('close', 2));
+        else child.stdin.once('finish', () => setImmediate(() => {
+            child.stdout.write(JSON.stringify({
+                sandbox_id: 'one-shot', exit_code: 0, status: 'passed',
+                stdout: 'ok', stderr: '', duration_ms: 1,
+            }) + '\n');
+            child.emit('close', 0);
+        }));
+        return child;
+    };
+    const manager = new SessionSandboxManager({ persistent: true, spawnFactory });
+    try {
+        const result = await manager.exec({
+            agentId: 'one', agentSlug: 'worker', composeFile: '/tmp/dc.yml',
+            archive: Buffer.from('x'), command: 'echo ok', spawnFactory,
+        });
+        assert.equal(result.sandbox_id, 'one-shot');
+        assert.equal(spawned, 2);
+    } finally { manager.stopAll(); }
+});
+
 test('exec() writes a JSON command record and resolves on the final response', async () => {
     const child = makeChild();
     const stdinWrites = drain(child.stdin);
