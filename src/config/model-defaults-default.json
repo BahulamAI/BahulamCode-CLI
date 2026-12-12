@@ -2,8 +2,8 @@
   "schema": "bahulam.model_defaults.v1",
   "source": "Bahulam-backend/app/services/model_defaults.py",
   "defaults": {
-    "reasoning": "deepseek/deepseek-v4-flash",
-    "fast": "deepseek/deepseek-v4-flash",
+    "reasoning": "deepseek/deepseek-v4.1-flash-1017",
+    "fast": "deepseek/deepseek-v4.1-flash-1017",
     "planning": "deepseek/deepseek-v4-pro"
   }
 }

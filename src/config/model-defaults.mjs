@@ -10,8 +10,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const FALLBACK_MODEL_DEFAULTS = Object.freeze({
-  reasoning: 'deepseek/deepseek-v4-flash',
-  fast: 'deepseek/deepseek-v4-flash',
+  reasoning: 'deepseek/deepseek-v4.1-flash-1017',
+  fast: 'deepseek/deepseek-v4.1-flash-1017',
   planning: 'deepseek/deepseek-v4-pro',
 });
 
