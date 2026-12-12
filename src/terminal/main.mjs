@@ -659,8 +659,13 @@ async function main() {
   const daemonPrompt = daemonSpawned ? (process.env.BAHULAM_DAEMON_INITIAL_PROMPT || '').trim() : '';
   const effectivePrompt = args.prompt || (daemonSpawned && daemonPrompt) || '';
   const hasGraphTarget = Boolean(args.agent || args.workflow);
-  if ((effectivePrompt || hasGraphTarget)
-      && (daemonSpawned || process.argv.includes('--headless') || args.runtimeMode || !process.stdin.isTTY || hasGraphTarget)) {
+  // A prompt (--print/-p or positional "instruction") or a named
+  // agent/workflow is an explicit one-shot request: run it headless and
+  // exit, regardless of whether stdin/stdout is a TTY. (Previously this
+  // was gated on !process.stdin.isTTY, so `bahulam --print "..."` in a
+  // real terminal silently opened the interactive REPL instead of running
+  // the prompt. --print is documented as non-interactive.)
+  if (effectivePrompt || hasGraphTarget) {
     const { runHeadless } = await import('../core/headless.mjs');
     await runHeadless({
       instruction: effectivePrompt,
