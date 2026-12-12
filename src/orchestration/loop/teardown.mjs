@@ -6,7 +6,7 @@ import { isoNow } from './lifecycle.mjs';
 const COMPOSE_DOWN_GRACE_MS = 15000;
 const SERVE_TERM_GRACE_MS = 500;
 
-export function createTeardownManager({ composeFile = null, execCompose = null, killPid = null, logger = null, termGraceMs = SERVE_TERM_GRACE_MS } = {}) {
+export function createTeardownManager({ composeFile = null, execCompose = null, killPid = defaultKillPid, logger = null, termGraceMs = SERVE_TERM_GRACE_MS } = {}) {
   const state = {
     composeFile,
     serveProcesses: [],
