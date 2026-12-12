@@ -72,13 +72,11 @@ export async function* runGraph(graphSpec, triggerInput = {}, ctx = {}, options 
       const node = level[0];
       const instruction = buildNodeInstruction(node, triggerInput, levelHandoffs, spec.global_params);
       let output = '';
-      let accumulated = '';
+      const answer = createAnswerAccumulator();
       let nodeStatus = 'completed';
       try {
         for await (const event of runNode(node, node.agent, instruction, ctx, nodeOptions)) {
-          if (event.type === 'content' || event.type === 'content_partial') {
-            accumulated += event.data?.text || event.data?.content || '';
-          }
+          answer.feed(event);
           if (event.type === 'complete' && typeof event.data?.final_response === 'string') {
             output = event.data.final_response;
           }
@@ -88,7 +86,7 @@ export async function* runGraph(graphSpec, triggerInput = {}, ctx = {}, options 
         nodeStatus = 'failed';
         output = err?.message || String(err);
       }
-      if (!output && nodeStatus === 'completed') output = accumulated;
+      if (!output && nodeStatus === 'completed') output = answer.text();
       const result = { node_id: node.id, agent: node.agent_slug || node.id, status: nodeStatus, output };
       nodeResults.push(result);
       yield graphEvent('graph_node_result', runId, result);
@@ -142,13 +140,11 @@ export async function* runGraph(graphSpec, triggerInput = {}, ctx = {}, options 
 async function collectNodeRun(node, instruction, ctx, options) {
   const events = [];
   let output = '';
-  let accumulated = '';
+  const answer = createAnswerAccumulator();
   let nodeStatus = 'completed';
   try {
     for await (const event of runNode(node, node.agent, instruction, ctx, options)) {
-      if (event.type === 'content' || event.type === 'content_partial') {
-        accumulated += event.data?.text || event.data?.content || '';
-      }
+      answer.feed(event);
       if (event.type === 'complete' && typeof event.data?.final_response === 'string') {
         output = event.data.final_response;
       }
@@ -158,10 +154,30 @@ async function collectNodeRun(node, instruction, ctx, options) {
     nodeStatus = 'failed';
     output = err?.message || String(err);
   }
-  if (!output && nodeStatus === 'completed') output = accumulated;
+  if (!output && nodeStatus === 'completed') output = answer.text();
   return {
     events,
     result: { node_id: node.id, agent: node.agent_slug || node.id, status: nodeStatus, output },
+  };
+}
+
+/** Fallback for agents that emit content events without a final_response. */
+export function createAnswerAccumulator() {
+  let current = '';
+  let previous = '';
+  return {
+    feed(event) {
+      if (event.type === 'tool_call') {
+        if (current.trim()) previous = current;
+        current = '';
+      } else if (event.type === 'content_partial') {
+        current += event.data?.text || event.data?.content || '';
+      } else if (event.type === 'content') {
+        const text = event.data?.text || event.data?.content || '';
+        if (text) current += (current && !current.endsWith('\n') ? '\n' : '') + text;
+      }
+    },
+    text() { return current.trim() || previous.trim(); },
   };
 }
 
