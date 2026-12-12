@@ -91,3 +91,11 @@ test('sandbox worker never falls through to host tools', async () => {
     assert.equal((await empty.execute('write_file', {})).success, false);
     assert.equal(hostCalls, 0);
 });
+
+test('sandbox worker retains registered A2A delegation as a control-plane call', async () => {
+    let called = '';
+    const base = { execute: async name => { called = name; return { success: true }; } };
+    const scoped = createScopedToolExecutor(base, { name: 'worker', tools: ['RemoteTrigger'] }, { sandbox: {} });
+    assert.equal((await scoped.execute('RemoteTrigger', { task: 'ask peer' })).success, true);
+    assert.equal(called, 'RemoteTrigger');
+});

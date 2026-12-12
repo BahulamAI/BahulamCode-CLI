@@ -174,6 +174,15 @@ export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = nu
         if (canonical === 'search_code') {
           return runSearchInSandbox(args, sandbox, { signal: options.signal });
         }
+        // A2A delegation is a control-plane call, not repository execution.
+        // Keep the registered-peer route available to repository workers.
+        if (canonical === 'remotetrigger') {
+          return baseExecutor.execute.call(baseExecutor, toolName, args, {
+            ...options,
+            internal: true,
+            subAgent: agent.slug || agent.command || agent.name || true,
+          });
+        }
         return {
           success: false,
           output: `Tool '${toolName}' has no sandbox adapter and cannot run on the host for agent '${agent.name}'.`,
