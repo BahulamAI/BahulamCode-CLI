@@ -369,8 +369,8 @@ async function loadSandboxAdapter({ projectRoot, opts, state, logger }) {
   function resolveAgentId(agentSlug) {
     try {
       if (!registryApi) return null;
-      const registry = registryApi.loadAgentRegistry();
-      const row = registry.find(entry => entry.agent_slug === agentSlug) ?? registry.find(entry => entry.kind === 'repository');
+      const agents = registryApi.loadAgentRegistry().agents;
+      const row = agents.find(entry => entry.agent_slug === agentSlug) ?? agents.find(entry => entry.kind === 'repository');
       return row?.id ?? null;
     } catch {
       return null;
