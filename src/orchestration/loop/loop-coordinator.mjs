@@ -228,6 +228,7 @@ export async function createLoopCoordinator({ adapters, opts = {} }) {
     if (!user) {
       emitUser({ ts: isoNow(clock()), run_id: runId, text: taskSummary, source: detail.source ?? 'prompt' });
     }
+    const destroyed = await destroySandboxes();
     push(layer
       ? layer.run({
         run_id: runId,
@@ -283,7 +284,6 @@ export async function createLoopCoordinator({ adapters, opts = {} }) {
     try { adapters.transcript?.close?.(); } catch {}
 
     const teardownEvidence = await teardownResult(terminalReason);
-    const destroyed = await destroySandboxes();
     finalized = {
       run_id: runId,
       terminal_reason: terminalReason,
