@@ -153,8 +153,8 @@ let observe = () => {};
                     await finish(ok, output, delegatedUsage, delegatedToolCalls);
                     return;
                 }
-                if (sandboxCompose || operation === 'sandbox-exec') {
-                    if (!sandboxCompose || operation !== 'sandbox-exec') throw new Error('Use workbench exec with a sandbox-enabled worker.');
+                if (operation === 'sandbox-exec') {
+                    if (!sandboxCompose) throw new Error('Use workbench exec with a sandbox-enabled worker.');
 // Typed route (wrapper-exec-response/v1): the session sandbox
                     // manager returns the typed evidence record the loop reasons
                     // over — F.status is typed {pass,fail,not-run,unsupported}.
