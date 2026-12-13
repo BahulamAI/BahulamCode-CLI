@@ -248,6 +248,8 @@ pub struct Interaction {
     pub options: Vec<InteractionOption>,
     pub selected: usize,
     pub allow_free_text: bool,
+    pub mask_free_text: bool,
+    pub free_text_label: String,
     pub editing: bool,
     pub free_text: String,
 }
@@ -1054,14 +1056,20 @@ impl Model {
                 .collect();
             let allow_free_text =
                 event.data.get("allow_free_text").and_then(Value::as_bool) == Some(true);
+            let mask_free_text =
+                event.data.get("mask_free_text").and_then(Value::as_bool) == Some(true);
+            let free_text_label = event.data.get("free_text_label").and_then(Value::as_str)
+                .map(safe_text).unwrap_or_else(|| "Other — type your own answer".into());
             if allow_free_text {
                 options.push(InteractionOption {
-                    label: "Other — type your own answer".into(),
+                    label: free_text_label.clone(),
                     value: String::new(),
                 });
             }
             self.interaction = Some(Interaction {
                 allow_free_text,
+                mask_free_text,
+                free_text_label,
                 editing: false,
                 free_text: String::new(),
                 request_id: text(&event.data, "request_id"),

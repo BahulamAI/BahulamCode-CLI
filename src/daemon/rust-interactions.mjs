@@ -23,19 +23,20 @@ export function createRustInteractions({ send, getSessionId, timeoutMs = 5 * 60_
     active = item;
     item.timer = setTimeout(() => finish(null, true), timeoutMs);
     Promise.resolve().then(() => active === item && !closed ? publish(item, { request_id: item.id, title: item.title,
-      message: item.message, options: item.options, allow_free_text: item.allowFreeText }) : false)
+      message: item.message, options: item.options, allow_free_text: item.allowFreeText,
+      mask_free_text: item.maskFreeText, free_text_label: item.freeTextLabel }) : false)
       .then(sent => { if (sent === false && active === item) finish(null, true); })
       .catch(() => { if (active === item) finish(null, true); });
   }
   return {
-    choose(title, options, message = '', { allowFreeText = false } = {}) {
+    choose(title, options, message = '', { allowFreeText = false, maskFreeText = false, freeTextLabel = null } = {}) {
       if (closed) return Promise.resolve(null);
       const sessionId = getSessionId();
       if (!sessionId) return Promise.resolve(null);
       return new Promise(resolve => {
         queue.push({ id: randomUUID(), sessionId, title: String(title), message: String(message),
           options: options.map(option => ({ label: String(option.label), value: String(option.value) })),
-          allowFreeText, resolve });
+          allowFreeText, maskFreeText, freeTextLabel: freeTextLabel ? String(freeTextLabel) : null, resolve });
         advance();
       });
     },

@@ -35,7 +35,6 @@ import { loadRemoteConfig } from '../commands/remote.mjs';
 import { resolveGatewayUrl } from './backend-url.mjs';
 import { DEFAULT_REASONING_MODEL } from '../config/model-defaults.mjs';
 import { applyModelSelection, resolveModelSelection } from './model-selection.mjs';
-import { buildProviderSecrets } from './provider-secrets.mjs';
 import { writeSessionMeta } from './event-log.mjs';
 import { daemonSessionDir } from './paths.mjs';
 import { publishSessionDirectory, markSessionClosed } from '../daemon/session-publisher.mjs';
@@ -56,7 +55,7 @@ import {
  * @param {number} [opts.maxCost] - abort if cost exceeds this USD amount
  * @param {boolean} [opts.verbose] - show progress on stderr
  */
-export async function runHeadless({ instruction, model, timeout = 300, maxCost, verbose = false, cacheReport = null, local = false, mode = null, vision = [], agent = null, workflow = null }) {
+export async function runHeadless({ instruction, model, timeout = 300, maxCost, verbose = false, cacheReport = null, local = false, mode = null, vision = [], agent = null, workflow = null, route = null, keyFromEnv = null }) {
     const startTime = Date.now();
     const runtimeMode = mode || (local ? 'local' : 'remote');
     const cliLocal = runtimeMode === 'local' || runtimeMode === 'direct';
@@ -72,6 +71,17 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
     // ── Auth ──
     const auth = new BahulamAuth();
     const creds = auth.loadCredentials();
+    if (keyFromEnv && route !== 'byok') {
+        process.stderr.write('--key-from-env requires --route byok.\n');
+        process.exitCode = 2;
+        return;
+    }
+    if (route === 'platform' || route === 'byok') creds.routePreference = route;
+    if (keyFromEnv) {
+        const { byokHeaders } = await import('./byok-transport.mjs');
+        try { byokHeaders('byok', { fromEnv: true, provider: typeof keyFromEnv === 'string' ? keyFromEnv : null }); }
+        catch { process.stderr.write('Invalid or missing provider environment key.\n'); process.exitCode = 2; return; }
+    }
     const graphTarget = agent || workflow;
     const anthKey = process.env.ANTHROPIC_API_KEY || creds.anthropicKey;
     const orKey = process.env.OPENROUTER_API_KEY || creds.openRouterKey;
@@ -108,6 +118,8 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
                 modelTransport: runtimeMode === 'local' ? 'gateway' : 'direct',
                 gatewayUrl: runtimeMode === 'local' ? gatewayUrl : null,
                 gatewayToken: runtimeMode === 'local' ? creds.token : null,
+                routePreference: creds.routePreference,
+                keyFromEnv,
                 sessionId: localSessionId,
                 defaultModel: model || null,
                 cwd: process.cwd(),
@@ -139,6 +151,8 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
             modelTransport: runtimeMode === 'local' ? 'gateway' : 'direct',
             gatewayUrl: runtimeMode === 'local' ? gatewayUrl : null,
             gatewayToken: runtimeMode === 'local' ? creds.token : null,
+            routePreference: creds.routePreference,
+            keyFromEnv,
             sessionId: localSessionId,
             defaultModel: model || null,
             cwd: process.cwd(),
@@ -187,6 +201,8 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
             modelTransport: runtimeMode === 'local' ? 'gateway' : 'direct',
             gatewayUrl: runtimeMode === 'local' ? gatewayUrl : null,
             gatewayToken: runtimeMode === 'local' ? creds.token : null,
+            routePreference: creds.routePreference,
+            keyFromEnv,
             sessionId: localSessionId,
             defaultModel: model || null,
             cwd: process.cwd(),
@@ -238,6 +254,8 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
                 // second, independently-hardcoded 50 here.
                 gatewayUrl,
                 gatewayToken,
+                routePreference: creds.routePreference,
+                keyFromEnv,
                 sessionId: localSessionId,
                 extraToolSchemas: pluginSchemas,
             }).execute(instr, ctx),
@@ -291,6 +309,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
             approvalManager: approval,
             pluginRegistry,
             mode: runtimeMode === 'bundled' ? 'bundled' : 'remote',
+            keyFromEnv,
         });
     }
 
@@ -368,11 +387,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
         fallbackModel: DEFAULT_REASONING_MODEL,
     });
     Object.assign(execContext, applyModelSelection({}, modelSelection));
-    const providerSecrets = buildProviderSecrets(creds);
-    if (Object.keys(providerSecrets).length) {
-        execContext.provider_secrets = providerSecrets;
-        execContext.model_route = 'byok';
-    }
+    if (creds.routePreference) execContext.model_route = creds.routePreference;
 
     let primaryToolCount = 0;
     let subAgentForwardedToolCount = 0;

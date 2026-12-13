@@ -22,6 +22,28 @@ fn event(seq: i64, kind: &str, agent: &str, data: serde_json::Value) -> EventEnv
 }
 
 #[test]
+fn masked_free_text_interactions_never_render_the_entered_value() {
+    let secret = "nvapi-secret-test-value";
+    let mut model = Model::default();
+    model.apply(&event(1, "interaction_requested", "main", json!({
+        "request_id":"provider-key", "title":"Enter NVIDIA API key",
+        "message":"Paste the new key.", "options":[], "allow_free_text":true,
+        "mask_free_text":true, "free_text_label":"Enter key (masked)"
+    }))).unwrap();
+    let interaction = model.interaction.as_mut().unwrap();
+    interaction.editing = true;
+    interaction.free_text = secret.into();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    terminal.draw(|frame| draw(frame, &model, 0)).unwrap();
+    let screen: String = terminal.backend().buffer().content.iter()
+        .map(|cell| cell.symbol()).collect();
+    assert!(!screen.contains(secret));
+    assert!(screen.contains("API key (masked)"));
+    assert!(screen.contains("••••"));
+}
+
+#[test]
 fn stagnation_notice_displays_the_reason_once() {
     let mut model = Model::default();
     let reason = "Tool 'shell' called 3 times in a row with identical arguments";
@@ -2248,6 +2270,23 @@ fn session_state_retains_model_mode_and_route_for_display() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(text.contains("thinking · BYOK"));
+    model
+        .apply(&event(
+            2,
+            "session_state",
+            "main",
+            json!({"model":"provider/model","model_mode":"thinking","model_route":"platform"}),
+        ))
+        .unwrap();
+    terminal.draw(|frame| draw(frame, &model, 0)).unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    assert!(text.contains("thinking · Platform"));
 }
 
 #[test]

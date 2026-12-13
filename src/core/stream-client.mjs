@@ -131,7 +131,17 @@ function isOfflineLikelyError(err) {
     );
 }
 
+function scrubByokValue(value, key) {
+    if (typeof value === 'string') return value.replaceAll(key, '[redacted]');
+    if (Array.isArray(value)) return value.map(item => scrubByokValue(item, key));
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, scrubByokValue(item, key)]));
+    }
+    return value;
+}
+
 export class BahulamStreamClient {
+    #byokKey = null;
     /**
      * @param {Object} opts
      * @param {string} opts.baseUrl - Bahulam backend URL (ignored when mode='bundled')
@@ -151,6 +161,7 @@ export class BahulamStreamClient {
         reconnectMaxElapsedMs = null,
         mode = null,
         pluginRegistry = null,
+        keyFromEnv = null,
     }) {
         this.baseUrl = (baseUrl || '').replace(/\/$/, '');
         this.token = token;
@@ -191,6 +202,7 @@ export class BahulamStreamClient {
             || (process.env.TARANG_ENV === 'bundled' ? 'bundled' : null)
             || 'remote';
         this.pluginRegistry = pluginRegistry || null;
+        this.keyFromEnv = keyFromEnv;
         this._bundledReady = false;
     }
 
@@ -401,12 +413,8 @@ export class BahulamStreamClient {
 
         const url = `${this.baseUrl}/api/execute`;
         const body = { instruction, context };
-        // CLI BYOK provider keys: hoist to the top-level request field so they
-        // never enter context_payload / TaskState / session history server-side.
-        if (context && context.provider_secrets) {
-            body.provider_secrets = context.provider_secrets;
-            delete context.provider_secrets;
-        }
+        // Older callers may still supply provider_secrets. Never serialize them.
+        if (context && context.provider_secrets) delete context.provider_secrets;
         if (messages && messages.length > 0) body.messages = messages;
         if (this.sessionId) body.session_id = this.sessionId;
         // Plugin tools with no owning agent are advertised as direct client_tools
@@ -449,6 +457,12 @@ export class BahulamStreamClient {
             'X-Bahulam-Request-ID': requestId,
             'X-Request-ID': requestId,
         });
+        if (context?.model_route === 'byok') {
+            const { byokHeaders, assertByokTransport } = await import('./byok-transport.mjs');
+            assertByokTransport(url);
+            Object.assign(headers, byokHeaders('byok', { fromEnv: Boolean(this.keyFromEnv), provider: typeof this.keyFromEnv === 'string' ? this.keyFromEnv : null }));
+        }
+        this.#byokKey = headers['X-Bahulam-Byok-Key'] || null;
 
         // Abort controller so cancel() can break out of a stalled reader
         // instead of waiting for the next SSE event to notice _cancelled.
@@ -494,10 +508,10 @@ export class BahulamStreamClient {
             transportDebug('execute.network_error', {
                 request_id: requestId,
                 ms: Date.now() - connectStarted,
-                error: err.message,
+                error: this.#byokKey ? 'request failed' : err.message,
                 code: err?.cause?.code || err?.code || '',
             });
-            yield { type: EVENT_TYPES.ERROR, data: { message: `Network error: ${err.message}. Check your connection or use --local mode.`, request_id: requestId, fatal: true } };
+            yield { type: EVENT_TYPES.ERROR, data: { message: this.#byokKey ? 'Network error. Check your connection or use --local mode.' : `Network error: ${err.message}. Check your connection or use --local mode.`, request_id: requestId, fatal: true } };
             return;
         }
         clearTimeout(connectTimer);
@@ -526,7 +540,7 @@ export class BahulamStreamClient {
             yield {
                 type: EVENT_TYPES.ERROR,
                 data: {
-                    message: rateLimitErrorMessage(payload),
+                    message: this.#byokKey ? 'Request rate limited. Please try again later.' : rateLimitErrorMessage(payload),
                     code: detail?.code || 'rate_limited',
                     retry_after: detail?.retry_after ?? detail?.rate_limit?.retry_after,
                     rate_limit: detail?.rate_limit || null,
@@ -556,13 +570,13 @@ export class BahulamStreamClient {
                 telemetry.track('stream.post_complete_error_ignored', {
                     task_id: this.currentTaskId || null,
                     last_event_id: this.lastEventId || null,
-                    message: err?.message || 'stream closed after complete',
+                    message: this.#byokKey ? 'stream closed after complete' : err?.message || 'stream closed after complete',
                     error_code: err?.cause?.code || err?.code || '',
                 });
                 transportDebug('execute.post_complete_error_ignored', {
                     task_id: this.currentTaskId || null,
                     last_event_id: this.lastEventId || null,
-                    error: err?.message || 'stream closed after complete',
+                    error: this.#byokKey ? 'stream closed after complete' : err?.message || 'stream closed after complete',
                     code: err?.cause?.code || err?.code || '',
                 });
                 return;
@@ -625,6 +639,7 @@ export class BahulamStreamClient {
     }
 
     async *_handleStreamEvent({ event, data, id = null, retry = null }) {
+        if (this.#byokKey) data = scrubByokValue(data, this.#byokKey);
         if (event === EVENT_TYPES.ERROR) data = safeProviderEvent(data);
         const rendered = { type: event, data, event_id: id, retry };
 
@@ -699,7 +714,7 @@ export class BahulamStreamClient {
             yield {
                 type: EVENT_TYPES.ERROR,
                 data: {
-                    message: `Stream interrupted: ${err?.message || 'connection lost'}. Use /resume to continue from saved history.`,
+                    message: this.#byokKey ? 'Stream interrupted. Use /resume to continue from saved history.' : `Stream interrupted: ${err?.message || 'connection lost'}. Use /resume to continue from saved history.`,
                     fatal: true,
                 },
             };
@@ -841,7 +856,7 @@ export class BahulamStreamClient {
                 task_id: taskId,
                 after: this.lastEventId,
                 code: 'reconnect_timeout',
-                message: err?.message || 'connection lost',
+                message: this.#byokKey ? 'connection lost' : err?.message || 'connection lost',
                 retryable: false,
             },
         };
