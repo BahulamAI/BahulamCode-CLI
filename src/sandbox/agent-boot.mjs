@@ -87,6 +87,7 @@ export async function startGeneratedAgents({
     orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, host = '127.0.0.1',
     extraArgs = [], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
     startupTimeoutMs = 30_000, probeIntervalMs = 500,
+    spawnProcess = spawnServeProcess, assertPortsAvailable = assertAgentPortsAvailable,
 }) {
     if (!workerPort) throw new Error('startGeneratedAgents requires workerPort.');
     const targets = [
@@ -99,15 +100,14 @@ export async function startGeneratedAgents({
         const card = await probe(url);
         probes.push({ ...target, httpStatus: card.httpStatus, ok: card.ok && card.name === `Bahulam agent:${target.agent}`, error: card.error ?? null });
     }
-    if (probes.every(result => result.ok)) {
-        return { processes: [], probes, reused: true };
-    }
-    if (probes.some(result => result.ok)) {
-        throw new Error('Only some Workbench agent servers are already healthy. Stop the partial set and run init again.');
-    }
-    await assertAgentPortsAvailable(targets.map(target => target.port), host);
+    // The orchestrator is shared across repos, while each repo has its own
+    // worker port. A second `workbench init` therefore commonly finds the
+    // orchestrator already running and must start only the new repo worker.
+    const missingTargets = targets.filter(target => !probes.find(result => result.agent === target.agent)?.ok);
+    if (missingTargets.length === 0) return { processes: [], probes, reused: true };
+    await assertPortsAvailable(missingTargets.map(target => target.port), host);
 
-    const processes = targets.map(target => spawnServeProcess({
+    const processes = missingTargets.map(target => spawnProcess({
         ...target, host, cwd, args: extraArgs, env, log, detached,
     }));
     for (const proc of processes) {

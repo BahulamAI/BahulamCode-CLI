@@ -62,3 +62,43 @@ test('startGeneratedAgents reuses healthy registered agent cards on repeated ini
     assert.equal(result.processes.length, 0);
     assert.deepEqual(result.probes.map(probe => probe.ok), [true, true]);
 });
+
+test('startGeneratedAgents reuses a shared orchestrator and starts the missing repo worker', async () => {
+    let workerStarted = false;
+    const spawned = [];
+    let checkedPorts = null;
+    const result = await startGeneratedAgents({
+        orchestratorPort: 18777,
+        workerPort: 18778,
+        probeIntervalMs: 1,
+        startupTimeoutMs: 10,
+        probe: async url => {
+            const agent = new URL(url).port === '18777' ? 'orchestrator' : 'worker';
+            const healthy = agent === 'orchestrator' || workerStarted;
+            return {
+                ok: healthy,
+                httpStatus: healthy ? 200 : null,
+                name: healthy ? `Bahulam agent:${agent}` : null,
+                error: healthy ? null : 'not running',
+            };
+        },
+        assertPortsAvailable: async ports => { checkedPorts = ports; },
+        spawnProcess: options => {
+            spawned.push(options.agent);
+            workerStarted = true;
+            return {
+                pid: 43210,
+                agent: options.agent,
+                port: options.port,
+                child: { kill() {} },
+                stopped: new Promise(() => {}),
+            };
+        },
+    });
+
+    assert.deepEqual(spawned, ['worker']);
+    assert.deepEqual(checkedPorts, [18778]);
+    assert.equal(result.processes.length, 1);
+    assert.equal(result.probes.every(probe => probe.ok), true);
+    assert.equal(result.reused, false);
+});
