@@ -36,7 +36,7 @@ export async function probeWorkstationServices({ timeoutMs = 15_000, port = DEFA
     }));
 }
 
-function probe({ name, url, port }, timeoutMs) {
+function probe({ name, url, port, host }, timeoutMs) {
     return new Promise(resolve => {
         const timer = setTimeout(() => {
             resolve({ name, ok: false, error: `timeout after ${timeoutMs}ms`, httpStatus: null, url });
@@ -50,7 +50,7 @@ function probe({ name, url, port }, timeoutMs) {
             if (res.statusCode && res.statusCode >= 200 && res.statusCode < 500) {
                 done(true, undefined, res.statusCode);
             } else {
-        fallbackTcp(port, timeoutMs, host).then(ok => done(ok, ok ? undefined : `HTTP ${res.statusCode}`, ok ? res.statusCode : null));
+                fallbackTcp(port, timeoutMs, host).then(ok => done(ok, ok ? undefined : `HTTP ${res.statusCode}`, ok ? res.statusCode : null));
             }
         });
         req.on('error', () => {
