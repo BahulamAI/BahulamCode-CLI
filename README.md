@@ -92,23 +92,18 @@ $env:BAHULAM_GATEWAY_URL = $gateway
 Set-Location $cli
 npm.cmd ci
 Remove-Item Env:BAHULAM_GATEWAY_URL -ErrorAction SilentlyContinue
-node $entry workbench init --a2a-only --dir $repo --json
+node $entry workbench init --dir $repo --json
 $env:BAHULAM_GATEWAY_URL = $gateway
 node $entry login
 ```
 
-Skip `login` if this Bahulam home already has a valid local session. Repeat initialization for each repo you want to register. The A2A-only option creates the worker and explorer profiles, registry, peer credential, and repository index. Add `--dry-run` to preview that setup. The separate `workbench init` path without `--a2a-only` also configures the workstation Compose profile.
+For the complete default setup, run `node $entry workbench init --dir $repo`. It uses the current project when `--dir` is omitted, reuses a healthy OpenSandbox at the configured local port, builds/starts it from the deployment Compose file when needed, builds the repository index, and starts or reuses the orchestrator and repo worker. Compose supplies the OpenSandbox source checkout; set `BAHULAM_OPENSANDBOX_BUILD_CONTEXT` only when that service has no valid build context. `--a2a-only` skips OpenSandbox and its health check. `--skip-agents` leaves the A2A processes stopped; `--dry-run` previews without writing files or starting services. Repeat init for each repo you want to register. Skip `login` if this Bahulam home already has a valid local session.
 
-### Start the agents and delegate a task
+Workbench sandbox settings live in `~/.bahulam/factory/workstation.json` and contain no credentials. The default `sandbox.mode` is `auto`: reuse a healthy local server, otherwise start the configured Compose service. Choose `existing` to require a running server, `compose` to always manage the Compose service, or `disabled` to run the A2A workstation without OpenSandbox. The file can set `host`, `port`, `compose_dir`, and `build_context`; `--sandbox-mode` and the `BAHULAM_OPENSANDBOX_*` variables override it for a run.
 
-In terminal 1, start one orchestrator.
+### Delegate a task
 
-```powershell
-Set-Location $cli
-node $entry serve --local --agent orchestrator --port 8777
-```
-
-In terminals 2 and 3, look up the worker for the selected repository.
+After init, look up the worker for the selected repository and submit a task.
 
 ```powershell
 Set-Location $repo
@@ -119,15 +114,7 @@ if (-not $worker) { throw 'Run workbench init for this repository first.' }
 $workerPort = ([uri]$worker.agent_card_url).Port
 ```
 
-In terminal 2, start the worker. In terminal 3, fetch both Agent Cards and submit the task.
-
 ```powershell
-# Terminal 2
-node $entry serve --local --agent worker --port $workerPort
-```
-
-```powershell
-# Terminal 3
 Invoke-RestMethod 'http://127.0.0.1:8777/.well-known/agent-card.json'
 Invoke-RestMethod $worker.agent_card_url
 node $entry workbench delegate $worker.id 'Read README.md and return its first heading.'

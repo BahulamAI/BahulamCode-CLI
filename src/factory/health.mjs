@@ -11,8 +11,8 @@ import { DEFAULT_OPENSANDBOX_HOST_PORT } from './compose.mjs';
  * (GAP-01) and the `workbench status` surface.
  */
 
-export async function verifyWorkstationHealth({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT } = {}) {
-    const results = await probeWorkstationServices({ timeoutMs, port });
+export async function verifyWorkstationHealth({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT, host = '127.0.0.1' } = {}) {
+    const results = await probeWorkstationServices({ timeoutMs, port, host });
     const failures = results.filter(r => !r.ok);
     if (failures.length) {
         const detail = failures.map(f => `  ✗ ${f.name}: ${f.error}`).join('\n');
@@ -22,9 +22,9 @@ export async function verifyWorkstationHealth({ timeoutMs = 15_000, port = DEFAU
 }
 
 /** Probe every workstation service; results only (no credentials ever surface). */
-export async function probeWorkstationServices({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT } = {}) {
+export async function probeWorkstationServices({ timeoutMs = 15_000, port = DEFAULT_OPENSANDBOX_HOST_PORT, host = '127.0.0.1' } = {}) {
     const probes = [
-        { name: `opensandbox (${port})`, url: `http://127.0.0.1:${port}/health`, port },
+        { name: `opensandbox (${host}:${port})`, url: `http://${host}:${port}/health`, port, host },
     ];
     const results = await Promise.all(probes.map(p => probe(p, timeoutMs)));
     return results.map(r => ({
@@ -50,18 +50,18 @@ function probe({ name, url, port }, timeoutMs) {
             if (res.statusCode && res.statusCode >= 200 && res.statusCode < 500) {
                 done(true, undefined, res.statusCode);
             } else {
-                fallbackTcp(port, timeoutMs).then(ok => done(ok, ok ? undefined : `HTTP ${res.statusCode}`, ok ? res.statusCode : null));
+        fallbackTcp(port, timeoutMs, host).then(ok => done(ok, ok ? undefined : `HTTP ${res.statusCode}`, ok ? res.statusCode : null));
             }
         });
         req.on('error', () => {
-            fallbackTcp(port, timeoutMs).then(ok => done(ok, ok ? undefined : 'connection refused', null));
+            fallbackTcp(port, timeoutMs, host).then(ok => done(ok, ok ? undefined : 'connection refused', null));
         });
     });
 }
 
-function fallbackTcp(port, timeoutMs) {
+function fallbackTcp(port, timeoutMs, host) {
     return new Promise(resolve => {
-        const sock = net.connect({ host: '127.0.0.1', port }, () => {
+        const sock = net.connect({ host, port }, () => {
             sock.destroy();
             resolve(true);
         });

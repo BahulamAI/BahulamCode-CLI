@@ -9,6 +9,7 @@ import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
 import { startGeneratedAgents } from '../sandbox/agent-boot.mjs';
 import { updateRegistryRow, defaultRegistryPath } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
+import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath, SANDBOX_MODES } from './workstation-config.mjs';
 
 export const WORKBENCH_STEP_ORDER = [
     'setup-config',
@@ -25,13 +26,13 @@ export const WORKBENCH_STEP_ORDER = [
  *
  * This cycle adds:
  *  - AC-2/S-2: the compose build context is a PINNED-REF checkout (resolved
- *    via resolveOpensandboxBuildContext; the unpinned sibling path is never
- *    used) and the measured ref + source are reported in the summary.
+ *    from an explicit override or the authoritative Compose service) and the
+ *    measured ref + source are reported in the summary.
  *  - GAP-01: an A_init emission carrying probe_url/probe_http_status/
  *    peer_token_issued/agents_started_count/agents_total_count.
  *  - GAP-02: B_registry_row emissions happen inside setup (registry writes).
- *  - `--start-agents`: optional AC-2 agent boot via the Q9 helper (spawn +
- *    agent-card probe; registry host_pid/started_at updated).
+ *  - Agent servers start by default via the Q9 helper (spawn + agent-card
+ *    probe; registry host_pid/started_at updated). `--skip-agents` opts out.
  */
 async function isPortInUse(port, host = '127.0.0.1', timeoutMs = 500) {
     return new Promise((resolve) => {
@@ -46,20 +47,53 @@ async function isPortInUse(port, host = '127.0.0.1', timeoutMs = 500) {
 export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
     const cwd = path.resolve(opts.dir || process.cwd());
-    const composeDir = opts.a2aOnly ? null : (opts.composeDir ? path.resolve(opts.composeDir) : (findDeployDir(cwd) || cwd));
+    const configPath = workstationConfigPath();
+    const workstationConfig = readWorkstationConfig({ filePath: configPath });
+    const sandboxSettings = { ...workstationConfig.sandbox };
+    if (opts.sandboxMode) sandboxSettings.mode = opts.sandboxMode;
+    if (opts.composeDir) sandboxSettings.compose_dir = path.resolve(opts.composeDir);
+    if (!SANDBOX_MODES.includes(sandboxSettings.mode)) {
+        throw new Error(`Invalid --sandbox-mode; expected one of: ${SANDBOX_MODES.join(', ')}.`);
+    }
+    const sandboxMode = opts.a2aOnly ? 'disabled' : sandboxSettings.mode;
+    const composeDir = sandboxMode === 'disabled'
+        ? null
+        : (sandboxSettings.compose_dir ? path.resolve(sandboxSettings.compose_dir) : findDeployDir(cwd));
     const summary = { steps: {}, composeDir, projectDir: cwd };
 
-    let buildContextPin = null;
-    try {
-        buildContextPin = composeDir ? resolveOpensandboxBuildContext() : null;
-    } catch (error) {
-        if (composeDir) throw error;
+    const workstationHostPort = sandboxSettings.port || opensandboxHostPort();
+    const initialHealth = sandboxMode !== 'disabled' && !opts.dryRun
+        ? await probeWorkstationServices({ port: workstationHostPort, host: sandboxSettings.host })
+        : [];
+    const existingWorkstationHealthy = initialHealth.length > 0 && initialHealth.every(probe => probe.ok);
+
+    if (sandboxMode === 'compose' && !composeDir) {
+        throw new Error('sandbox.mode is "compose", but no deployment Compose directory was found. Set sandbox.compose_dir in workstation.json or pass --compose-dir.');
     }
+    if (sandboxMode === 'existing' && !existingWorkstationHealthy && !opts.dryRun) {
+        throw new Error(`sandbox.mode is "existing", but OpenSandbox is not healthy at ${sandboxSettings.host}:${workstationHostPort}. Start it and retry, or choose sandbox.mode "auto".`);
+    }
+    if (sandboxMode === 'auto' && !composeDir && !existingWorkstationHealthy && !opts.dryRun) {
+        throw new Error(`OpenSandbox is not healthy at ${sandboxSettings.host}:${workstationHostPort}, and no deployment Compose file was found. Configure sandbox.compose_dir or start the local service.`);
+    }
+    const shouldManageCompose = sandboxMode === 'compose'
+        || (sandboxMode === 'auto' && !existingWorkstationHealthy);
+    if (shouldManageCompose && !composeDir && !opts.dryRun) {
+        throw new Error('No deployment Compose file is configured. Set sandbox.compose_dir in workstation.json or pass --compose-dir.');
+    }
+
+    // A healthy local server is sufficient when init runs from an application
+    // repository. When Compose is available, infer its source checkout from
+    // services.opensandbox.build.context and validate the pinned Git HEAD.
+    const buildContextPin = shouldManageCompose && composeDir
+        ? resolveOpensandboxBuildContext({ composeDir, configuredPath: sandboxSettings.build_context })
+        : null;
 
     // Validate the authoritative deployment before creating any project or
     // home-directory config. The second call performs the surgical merge.
-    const workstationHostPort = opensandboxHostPort();
-    const composePreflight = composeDir && verifyAndMergeCompose({ composeDir, dryRun: true, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort });
+    const composePreflight = shouldManageCompose && composeDir
+        ? verifyAndMergeCompose({ composeDir, dryRun: true, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort })
+        : null;
 
     let peerIssued = null;
     let setupResult = null;
@@ -93,10 +127,12 @@ export async function runWorkbenchInit(args = []) {
         ok: true,
         configured: !opts.skipSetup,
         started: false,
-        reason: 'Agent servers are separate npm processes; see the generated .bahulam/factory/README.md.',
+        reason: opts.skipAgents ? 'Agent servers were skipped by request.' : 'Agent servers are separate npm processes and are started by init.',
     };
 
-    const composeResult = opts.dryRun || !composeDir ? composePreflight : verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort });
+    const composeResult = opts.dryRun || !shouldManageCompose || !composeDir
+        ? composePreflight
+        : verifyAndMergeCompose({ composeDir, dryRun: false, buildContext: buildContextPin, opensandboxHostPort: workstationHostPort });
     summary.steps['verify-compose'] = composeResult ? {
         ok: true,
         changed: !opts.dryRun && composeResult.changed,
@@ -105,20 +141,27 @@ export async function runWorkbenchInit(args = []) {
         buildContext: composeResult.buildContext ?? null,
     } : { ok: true, skipped: true };
 
-    if (composeDir && !opts.skipStart && !opts.dryRun) {
-        if (await isPortInUse(workstationHostPort)) {
-            throw new Error(`OpenSandbox host port ${workstationHostPort} is already in use (e.g. the hosted bahulam-dev sandbox-server binds 127.0.0.1:8090). Set ${OPENSANDBOX_HOST_PORT_ENV} to a free port and retry.`);
+    let workstationReused = existingWorkstationHealthy && sandboxMode !== 'compose';
+    if (shouldManageCompose && composeDir && !opts.skipStart && !opts.dryRun && !workstationReused) {
+        if (!existingWorkstationHealthy && await isPortInUse(workstationHostPort, sandboxSettings.host)) {
+            throw new Error(`OpenSandbox host port ${workstationHostPort} is occupied by a service that failed its health check. Stop that service or set ${OPENSANDBOX_HOST_PORT_ENV} to another available port.`);
         }
         startWorkstation({ composeDir, includeTemporal: opts.includeTemporal });
     }
-    summary.steps['start-workstation'] = { ok: true, skipped: !composeDir || opts.skipStart || opts.dryRun };
+    if (sandboxMode === 'disabled') workstationReused = false;
+    summary.steps['start-workstation'] = {
+        ok: true,
+        skipped: !shouldManageCompose || !composeDir || opts.skipStart || opts.dryRun || workstationReused,
+        reused: workstationReused,
+        reason: sandboxMode === 'disabled' ? 'Sandbox disabled by workstation settings.' : workstationReused ? 'Healthy OpenSandbox already running; reused.' : undefined,
+    };
 
     let healthProbes = null;
-    if (composeDir && !opts.skipHealth && !opts.dryRun) {
-        const health = await verifyWorkstationHealth({ port: workstationHostPort });
-        healthProbes = await probeWorkstationServices({ port: workstationHostPort });
+    if (sandboxMode !== 'disabled' && !opts.skipHealth && !opts.dryRun) {
+        const health = await verifyWorkstationHealth({ port: workstationHostPort, host: sandboxSettings.host });
+        healthProbes = await probeWorkstationServices({ port: workstationHostPort, host: sandboxSettings.host });
         summary.steps['health-check'] = { ok: true, services: health };
-    } else if (composeDir && !opts.skipHealth && opts.dryRun) {
+    } else if (sandboxMode !== 'disabled' && !opts.skipHealth && opts.dryRun) {
         summary.steps['health-check'] = { ok: true, skipped: true, reason: 'dry-run is read-only' };
     } else {
         summary.steps['health-check'] = { ok: true, skipped: true };
@@ -133,16 +176,15 @@ export async function runWorkbenchInit(args = []) {
         summary.steps['build-index'] = { ok: true, skipped: true };
     }
 
-    // Optional AC-2 agent boot through the Q9 spawn helper. Init remains
-    // non-starting by default; with --start-agents the two generated A2A
-    // servers are spawned and their agent cards probed before success.
+    // Start (or reuse) the generated A2A servers by default. They are detached
+    // npm processes so init can return while the workstation stays available.
     let agentsStarted = 0;
     const agentsTotal = 2; // orchestrator + repo worker (repo-explorer is not an A2A server)
     const spawnedProcesses = [];
-    if (opts.startAgents && !opts.dryRun) {
+    if (!opts.skipAgents && !opts.dryRun) {
         const workerPort = setupResult?.agentPort ?? null;
-        if (workerPort == null) throw new Error('--start-agents requires the completed setup step.');
-        const boot = await startGeneratedAgents({ workerPort, orchestratorPort: 8777 });
+        if (workerPort == null) throw new Error('Starting A2A agents requires the completed setup step.');
+        const boot = await startGeneratedAgents({ workerPort, orchestratorPort: 8777, detached: true });
         agentsStarted = boot.probes.filter(p => p.ok).length;
         spawnedProcesses.push(...boot.processes.map(p => ({ agent: p.agent, pid: p.pid, port: p.port })));
         const startedAt = new Date().toISOString();
@@ -154,7 +196,7 @@ export async function runWorkbenchInit(args = []) {
         }
         summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses };
     }
-    summary.a2aAgentsStarted = agentsStarted > 0;
+    summary.a2aAgentsStarted = agentsStarted === agentsTotal;
 
     // GAP-01 A_init emission — probe facts + token/agent status (never values).
     const primaryProbe = (healthProbes && healthProbes[0]) ?? null;
@@ -169,33 +211,53 @@ export async function runWorkbenchInit(args = []) {
         build_context_source: buildContextPin ? buildContextPin.source : null,
     });
 
-    summary.ready = !opts.dryRun && !opts.skipSetup && !opts.skipIndex && (opts.a2aOnly || (!opts.skipStart && !opts.skipHealth));
+    const workstationReady = sandboxMode === 'disabled' || Boolean(healthProbes?.length && healthProbes.every(probe => probe.ok));
+    summary.ready = !opts.dryRun && !opts.skipSetup && !opts.skipIndex && !opts.skipHealth
+        && workstationReady && agentsStarted === agentsTotal;
     summary.peerTokenIssued = peerIssued;
-    summary.buildContextEnv = OPENSANDBOX_BUILD_CONTEXT_ENV;
+    const savedConfig = {
+        ...workstationConfig,
+        sandbox: {
+            ...sandboxSettings,
+            mode: opts.a2aOnly ? sandboxSettings.mode : sandboxMode,
+            compose_dir: composeDir || sandboxSettings.compose_dir || null,
+            build_context: buildContextPin?.contextPath || sandboxSettings.build_context || null,
+        },
+    };
+    writeWorkstationConfig(savedConfig, { filePath: configPath, dryRun: opts.dryRun });
+    summary.workstationConfigPath = configPath;
+    summary.sandbox = {
+        ...savedConfig.sandbox,
+        endpoint: `${sandboxSettings.host}:${workstationHostPort}`,
+        reused: workstationReused,
+    };
+    summary.buildContextSource = buildContextPin?.source ?? (workstationReused ? 'existing-service' : null);
     summary.a2aAgentsTotal = agentsTotal;
     if (opts.json) {
         process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
     } else {
         process.stderr.write(opts.dryRun
             ? '✓ Workbench init dry-run complete; no files or services changed (PRD-122 rev 4)\n'
-            : `✓ Workbench init ${summary.ready ? 'ready; A2A agent servers still need to be started' : 'configured; required setup/start/health/index work was skipped'} (PRD-122 rev 4)\n`);
+            : `✓ Workbench init ${summary.ready ? 'ready; OpenSandbox and A2A agents are healthy' : 'configured; required setup/health/index/agent work was skipped'} (PRD-122 rev 4)\n`);
     }
     return summary;
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, startAgents: false, a2aOnly: false };
+    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
         else if (a === '--compose-dir') opts.composeDir = args[++i];
+        else if (a === '--sandbox-mode') opts.sandboxMode = args[++i];
         else if (a === '--dry-run') opts.dryRun = true;
         else if (a === '--a2a-only') opts.a2aOnly = true;
         else if (a === '--skip-start') opts.skipStart = true;
         else if (a === '--skip-setup') opts.skipSetup = true;
         else if (a === '--skip-health') opts.skipHealth = true;
         else if (a === '--skip-index') opts.skipIndex = true;
-        else if (a === '--start-agents') opts.startAgents = true;
+        else if (a === '--skip-agents') opts.skipAgents = true;
+        else if (a === '--start-agents') opts.skipAgents = false;
         else if (a === '--force') opts.force = true;
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;

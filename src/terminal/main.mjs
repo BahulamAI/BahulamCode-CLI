@@ -308,7 +308,7 @@ async function main() {
       return;
     }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--a2a-only] [--dry-run]\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--dry-run]\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
       process.exitCode = 2;
       return;
     }

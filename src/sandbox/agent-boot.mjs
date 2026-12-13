@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,16 +26,26 @@ export function agentCardUrl({ host = '127.0.0.1', port, }) {
  */
 export function spawnServeProcess({
     agent, port, host = '127.0.0.1', cwd = CLI_ROOT,
-    args = [], env = process.env, log = () => {},
+    args = [], env = process.env, log = () => {}, detached = false,
 }) {
     if (!agent) throw new Error('spawnServeProcess requires an agent slug.');
     const child = spawn(process.execPath, [
         serveEntryPath(), 'serve', '--agent', String(agent), '--port', String(port), '--host', host,
         ...args,
-    ], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    ], {
+        cwd,
+        env,
+        detached,
+        stdio: detached ? 'ignore' : ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+    });
     const stopped = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
-    child.stdout.on('data', chunk => log({ stream: 'stdout', text: chunk.toString('utf8') }));
-    child.stderr.on('data', chunk => log({ stream: 'stderr', text: chunk.toString('utf8') }));
+    if (!detached) {
+        child.stdout.on('data', chunk => log({ stream: 'stdout', text: chunk.toString('utf8') }));
+        child.stderr.on('data', chunk => log({ stream: 'stderr', text: chunk.toString('utf8') }));
+    } else {
+        child.unref();
+    }
     return { child, stopped, pid: child.pid, agent, port, host };
 }
 
@@ -74,26 +85,57 @@ export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch
  */
 export async function startGeneratedAgents({
     orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, host = '127.0.0.1',
-    extraArgs = [], env = process.env, probe = probeAgentCard, log = () => {},
+    extraArgs = [], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
+    startupTimeoutMs = 30_000, probeIntervalMs = 500,
 }) {
     if (!workerPort) throw new Error('startGeneratedAgents requires workerPort.');
-    const processes = [
-        spawnServeProcess({ agent: 'orchestrator', port: orchestratorPort, host, cwd, args: extraArgs, env, log }),
-        spawnServeProcess({ agent: 'worker', port: workerPort, host, cwd, args: extraArgs, env, log }),
+    const targets = [
+        { agent: 'orchestrator', port: orchestratorPort },
+        { agent: 'worker', port: workerPort },
     ];
     const probes = [];
+    for (const target of targets) {
+        const url = agentCardUrl({ host, port: target.port });
+        const card = await probe(url);
+        probes.push({ ...target, httpStatus: card.httpStatus, ok: card.ok && card.name === `Bahulam agent:${target.agent}`, error: card.error ?? null });
+    }
+    if (probes.every(result => result.ok)) {
+        return { processes: [], probes, reused: true };
+    }
+    if (probes.some(result => result.ok)) {
+        throw new Error('Only some Workbench agent servers are already healthy. Stop the partial set and run init again.');
+    }
+    await assertAgentPortsAvailable(targets.map(target => target.port), host);
+
+    const processes = targets.map(target => spawnServeProcess({
+        ...target, host, cwd, args: extraArgs, env, log, detached,
+    }));
     for (const proc of processes) {
         const url = agentCardUrl({ host, port: proc.port });
-        let card = await probe(url);
-        for (let attempt = 0; !card.ok && attempt < 12; attempt += 1) {
-            await new Promise(resolve => setTimeout(resolve, 500));
+        let card = null;
+        const attempts = Math.max(1, Math.ceil(startupTimeoutMs / probeIntervalMs));
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
             card = await probe(url);
+            if (card.ok && card.name === `Bahulam agent:${proc.agent}`) break;
+            if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, probeIntervalMs));
         }
-        probes.push({ agent: proc.agent, pid: proc.pid, port: proc.port, httpStatus: card.httpStatus, ok: card.ok, error: card.error ?? null });
-        if (!card.ok) {
+        const expected = card.ok && card.name === `Bahulam agent:${proc.agent}`;
+        const index = probes.findIndex(result => result.agent === proc.agent);
+        probes[index] = { agent: proc.agent, pid: proc.pid, port: proc.port, httpStatus: card.httpStatus, ok: expected, error: expected ? null : (card.error ?? `unexpected agent card name: ${card.name ?? 'missing'}`) };
+        if (!expected) {
             for (const other of processes) { try { other.child.kill('SIGINT'); } catch { /* already gone */ } }
-            throw new Error(`Agent card probe failed for ${proc.agent} on ${url}: ${card.error}`);
+            throw new Error(`Agent card probe failed for ${proc.agent} on ${url}: ${probes[index].error}`);
         }
     }
-    return { processes, probes };
+    return { processes, probes, reused: false };
+}
+
+async function assertAgentPortsAvailable(ports, host) {
+    for (const port of ports) {
+        await new Promise((resolve, reject) => {
+            const server = createServer();
+            server.once('error', error => reject(new Error(`Workbench agent port ${host}:${port} is occupied but did not return its expected Agent Card (${error.code || error.message}).`)));
+            server.listen({ host, port, exclusive: true }, () => server.close(resolve));
+        });
+    }
 }

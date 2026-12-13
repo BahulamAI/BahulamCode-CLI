@@ -22,14 +22,31 @@ export function opensandboxHostPort({ env = process.env } = {}) {
  * existed at the base (compose.mjs:17-19, C6). Resolution is fail-closed:
  * an unpinned, missing, or non-git context is a hard error.
  */
-export function resolveOpensandboxBuildContext({ env = process.env, git = runGit } = {}) {
+export function resolveOpensandboxBuildContext({ env = process.env, git = runGit, composeDir = null, configuredPath = null } = {}) {
     const override = env[OPENSANDBOX_BUILD_CONTEXT_ENV];
-    if (!override || !String(override).trim()) {
-        throw new Error(
-            `workbench init requires a pinned-ref OpenSandbox build context. Set ${OPENSANDBOX_BUILD_CONTEXT_ENV} ` +
-            'to the pinned checkout path (a git worktree). The unpinned relative sibling path is never used (AC-2).');
+    let contextPath;
+    let source;
+    if (override && String(override).trim()) {
+        contextPath = path.resolve(String(override).trim());
+        source = OPENSANDBOX_BUILD_CONTEXT_ENV;
+    } else if (configuredPath && String(configuredPath).trim()) {
+        contextPath = path.resolve(String(configuredPath).trim());
+        source = 'workstation-config';
+    } else if (composeDir) {
+        const composePath = path.join(path.resolve(composeDir), 'docker-compose.yml');
+        if (!fs.existsSync(composePath)) throw new Error(`Could not locate the authoritative docker-compose.yml: ${composePath}`);
+        const compose = yamlLoad(fs.readFileSync(composePath, 'utf8'));
+        const raw = compose.services?.opensandbox?.build?.context;
+        if (raw && typeof raw === 'string') {
+            contextPath = path.resolve(composeDir, raw);
+            source = 'compose-file';
+        } else {
+            contextPath = path.resolve(composeDir, '..', 'Bahulam-OpenSandbox');
+            source = 'conventional-sibling';
+        }
+    } else {
+        throw new Error(`No OpenSandbox server is running and no deployment Compose file was found. Run init from the deployment workspace or pass --compose-dir; ${OPENSANDBOX_BUILD_CONTEXT_ENV} is only needed when Compose does not declare services.opensandbox.build.context.`);
     }
-    const contextPath = path.resolve(String(override).trim());
     if (!fs.existsSync(contextPath)) {
         throw new Error(`OpenSandbox build context does not exist: ${contextPath} (AC-2).`);
     }
@@ -47,7 +64,7 @@ export function resolveOpensandboxBuildContext({ env = process.env, git = runGit
     }
     let branch = '';
     try { branch = String(git(['-C', contextPath, 'rev-parse', '--abbrev-ref', 'HEAD'])).trim(); } catch { branch = ''; }
-    return { contextPath, ref, branch, source: OPENSANDBOX_BUILD_CONTEXT_ENV, recordedAt: new Date().toISOString() };
+    return { contextPath, ref, branch, source, recordedAt: new Date().toISOString() };
 }
 
 function runGit(args) {
@@ -109,15 +126,15 @@ export function loadCompose(composePath) {
     return yamlLoad(fs.readFileSync(composePath, 'utf-8'));
 }
 
-/** Assert no platform service is inside the workstation profile. */
+/** Validate the services init actually starts; unrelated profiled services are not started. */
 export function assertNoPlatformInWorkstation(doc) {
-    const offenders = [];
-    for (const [name, svc] of Object.entries(doc.services || {})) {
-        const profiles = svc.profiles || [];
-        if (profiles.includes('workstation') && !WORKSTATION_SERVICES.includes(name)) offenders.push(name);
-    }
-    if (offenders.length) {
-        throw new Error(`Platform services must not run in the workstation profile: ${offenders.join(', ')}`);
+    for (const name of WORKSTATION_SERVICES) {
+        const service = doc.services?.[name];
+        if (!service) continue; // verifyAndMergeCompose may inject opensandbox below.
+        const profiles = service.profiles || [];
+        if (!profiles.includes('workstation')) {
+            throw new Error(`Compose service ${name} must use the workstation profile.`);
+        }
     }
 }
 
@@ -205,10 +222,7 @@ export function verifyAndMergeCompose({ composeDir, dryRun, buildContext = null,
     validateOpenSandboxService(effective.services?.opensandbox, opensandboxHostPort);
     assertPinnedBuildContext(effective.services?.opensandbox, { baseDir: composeDir });
 
-    const names = Object.keys(effective.services || {}).filter(name => {
-        const profiles = effective.services[name]?.profiles || [];
-        return profiles.includes('workstation');
-    });
+    const names = WORKSTATION_SERVICES.filter(name => Boolean(effective.services?.[name]));
     return { composePath, workstationServices: names, changed, buildContext: pinned };
 }
 

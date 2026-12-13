@@ -43,7 +43,7 @@ volumes:
     return dir;
 }
 
-test('resolveOpensandboxBuildContext resolves a pinned-ref checkout and records its ref', () => {
+test('resolveOpensandboxBuildContext resolves an explicit pinned-ref checkout and records its ref', () => {
     const { dir, ref } = makePinnedCheckout();
     const pin = resolveOpensandboxBuildContext({ env: { [OPENSANDBOX_BUILD_CONTEXT_ENV]: dir } });
     assert.equal(pin.contextPath, dir);
@@ -53,8 +53,17 @@ test('resolveOpensandboxBuildContext resolves a pinned-ref checkout and records 
     assert.ok(pin.recordedAt);
 });
 
-test('resolveOpensandboxBuildContext fails closed (AC-2: never unpinned)', () => {
-    assert.throws(() => resolveOpensandboxBuildContext({ env: {} }), /pinned-ref OpenSandbox build context/);
+test('resolveOpensandboxBuildContext discovers and validates the checkout from Compose by default', () => {
+    const { dir, ref } = makePinnedCheckout();
+    const composeDir = makeComposeDir({ withService: true, context: dir });
+    const pin = resolveOpensandboxBuildContext({ env: {}, composeDir });
+    assert.equal(pin.contextPath, dir);
+    assert.equal(pin.ref, ref);
+    assert.equal(pin.source, 'compose-file');
+});
+
+test('resolveOpensandboxBuildContext explains when neither an override nor Compose is available', () => {
+    assert.throws(() => resolveOpensandboxBuildContext({ env: {} }), /No OpenSandbox server is running and no deployment Compose file was found/);
     const bogus = fs.mkdtempSync(path.join(os.tmpdir(), 'not-git-'));
     fs.writeFileSync(path.join(bogus, 'file.txt'), 'x');
     assert.throws(() => resolveOpensandboxBuildContext({ env: { [OPENSANDBOX_BUILD_CONTEXT_ENV]: bogus } }), /missing docker\/Dockerfile\.server|not a git checkout/);
@@ -81,6 +90,16 @@ test('verifyAndMergeCompose injects the pinned context on first merge (dry-run w
 test('verifyAndMergeCompose refuses a pre-existing unpinned relative context (C6)', () => {
     const composeDir = makeComposeDir({ withService: true, context: '../Bahulam-OpenSandbox' });
     assert.throws(() => verifyAndMergeCompose({ composeDir, dryRun: true }), /not a valid checkout|not a git checkout|pinned/);
+});
+
+test('verifyAndMergeCompose permits other profiled services while only starting OpenSandbox', () => {
+    const { dir } = makePinnedCheckout();
+    const composeDir = makeComposeDir({ withService: true, context: dir });
+    const composePath = path.join(composeDir, 'docker-compose.yml');
+    const original = fs.readFileSync(composePath, 'utf8');
+    fs.writeFileSync(composePath, original.replace('\nvolumes:\n', '\n  bahulam-control-plane:\n    image: busybox\n    profiles: [workstation]\nvolumes:\n'));
+    const result = verifyAndMergeCompose({ composeDir, dryRun: true });
+    assert.deepEqual(result.workstationServices, ['opensandbox']);
 });
 
 test('verifyAndMergeCompose tolerates a compose with no top-level `volumes:` section (AC-2)', () => {

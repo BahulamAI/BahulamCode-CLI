@@ -199,90 +199,100 @@ export async function startWorkbenchAgents(repos, {
     env = process.env,
     log = () => {},
     bus = null,
+    probe = probeAgentCard,
 } = {}) {
     const spawnCwd = os.tmpdir(); // avoid slow plugin scan from large cwd
     const pids = [];
+    const allTargets = [
+        { slug: 'orchestrator', port: orchestratorPort, url: agentCardUrl({ host, port: orchestratorPort }) },
+        ...repos.map(repo => {
+            const port = repoAgentPort(repo.hash);
+            return { slug: 'worker', port, url: agentCardUrl({ host, port }), repo: repo.name, repoRow: repo };
+        }),
+    ];
 
-    // A card from an older session must never make a failed bind look healthy.
-    await assertAgentPortsAvailable([orchestratorPort, ...repos.map(repo => repoAgentPort(repo.hash))], host);
+    const probes = new Map();
+    const spawnTargets = [];
+    for (const target of allTargets) {
+        const card = await probe(target.url);
+        const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
+        if (card.ok && card.name === expectedName) {
+            probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
+            const repoTag = target.repo ? ` repo=${target.repo}` : '';
+            process.stderr.write(`[workbench] agent_reused ✓ slug=${target.slug} port=${target.port}${repoTag}\n`);
+        } else {
+            spawnTargets.push(target);
+        }
+    }
 
-    // Spawn orchestrator
-    const orchProc = spawnServeProcess({
-        agent: 'orchestrator',
-        port: orchestratorPort,
-        host,
-        cwd: spawnCwd,
-        args: extraArgs,
-        env,
-        log,
-    });
-    pids.push(orchProc.pid);
-    emitBus(bus, 'W_agent_started', { agent_slug: 'orchestrator', port: orchestratorPort, pid: orchProc.pid });
-    process.stderr.write(`[workbench] agent_started slug=orchestrator port=${orchestratorPort} pid=${orchProc.pid}\n`);
-
-    // Spawn one worker per repo (from the repo's registered root)
-    const workerProcs = [];
-    for (const repo of repos) {
-        const port = repoAgentPort(repo.hash);
+    // Only claim ports for agents that are missing. This lets the full-screen
+    // Workbench session reuse the servers started by `workbench init`.
+    await assertAgentPortsAvailable(spawnTargets.map(target => target.port), host);
+    const spawned = new Map();
+    for (const target of spawnTargets) {
         const proc = spawnServeProcess({
-            agent: 'worker',
-            port,
+            agent: target.slug,
+            port: target.port,
             host,
-            cwd: repo.root,
-            args: [...extraArgs, '--sandbox-compose', path.join(repo.root, 'docker-compose.yml')],
+            cwd: target.slug === 'orchestrator' ? spawnCwd : target.repoRow.root,
+            args: target.slug === 'orchestrator' ? extraArgs : [...extraArgs, '--sandbox-compose', path.join(target.repoRow.root, 'docker-compose.yml')],
             env,
             log,
         });
+        spawned.set(target.port, proc);
         pids.push(proc.pid);
-        workerProcs.push({ proc, repo, port, pid: proc.pid });
-        emitBus(bus, 'W_agent_started', { agent_slug: 'worker', port, pid: proc.pid, repo: repo.name });
-        process.stderr.write(`[workbench] agent_started slug=worker port=${port} pid=${proc.pid} repo=${repo.name}\n`);
+        emitBus(bus, 'W_agent_started', { agent_slug: target.slug, port: target.port, pid: proc.pid, repo: target.repo ?? null });
+        process.stderr.write(`[workbench] agent_started slug=${target.slug} port=${target.port} pid=${proc.pid}${target.repo ? ` repo=${target.repo}` : ''}\n`);
     }
 
-    // Probe all cards with retry
-    const allTargets = [
-        { slug: 'orchestrator', port: orchestratorPort, url: agentCardUrl({ host, port: orchestratorPort }) },
-        ...workerProcs.map(w => ({ slug: 'worker', port: w.port, url: agentCardUrl({ host, port: w.port }), repo: w.repo.name })),
-    ];
-
-    const probes = [];
     for (const target of allTargets) {
-        let card = await probeAgentCard(target.url);
-        for (let attempt = 0; !card.ok && attempt < 12; attempt += 1) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            card = await probeAgentCard(target.url);
+        const proc = spawned.get(target.port);
+        let card = probes.get(target.port)?.ok ? { ok: true, httpStatus: probes.get(target.port).httpStatus, name: `Bahulam agent:${target.slug}` } : null;
+        const attempts = proc ? 60 : 1;
+        for (let attempt = 0; attempt < attempts; attempt += 1) {
+            if (card) break;
+            card = await probe(target.url);
+            const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
+            if (card.ok && card.name === expectedName) break;
+            card = null;
+            if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, 500));
         }
-        probes.push({ ...target, ok: card.ok, httpStatus: card.httpStatus, error: card.error ?? null });
-        if (card.ok) emitBus(bus, 'W_sandbox_ready', { agent_slug: target.slug, port: target.port, repo: target.repo ?? null, ok: true });
-        const status = card.ok ? '✓' : '✗';
+        const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
+        const ok = Boolean(card?.ok && card.name === expectedName);
+        probes.set(target.port, { ...target, ok, httpStatus: card?.httpStatus ?? null, error: ok ? null : (card?.error ?? 'Agent Card did not become healthy'), reused: !proc });
+        if (ok) emitBus(bus, 'W_sandbox_ready', { agent_slug: target.slug, port: target.port, repo: target.repo ?? null, ok: true });
+        const status = ok ? '✓' : '✗';
         const repoTag = target.repo ? ` repo=${target.repo}` : '';
-        process.stderr.write(`[workbench] agent_probe ${status} slug=${target.slug} port=${target.port}${repoTag} ${card.ok ? 'healthy' : (card.error || 'failed')}\n`);
+        process.stderr.write(`[workbench] agent_probe ${status} slug=${target.slug} port=${target.port}${repoTag} ${ok ? 'healthy' : probes.get(target.port).error}\n`);
     }
 
-    const allHealthy = probes.every(p => p.ok);
+    const probeRows = allTargets.map(target => probes.get(target.port));
+    const allHealthy = probeRows.every(p => p.ok);
 
     // Catch a bind/startup failure that raced the port preflight and probe.
-    const processes = [orchProc, ...workerProcs.map(w => w.proc)];
+    const processes = [...spawned.values()];
     const exited = await Promise.all(processes.map(proc => Promise.race([
         proc.stopped.then(() => true),
         new Promise(resolve => setTimeout(() => resolve(false), 250)),
     ])));
 
-    // If any probe failed, kill all processes
+    // If any probe failed, kill only processes created by this discovery.
     if (!allHealthy || exited.some(Boolean)) {
-        for (const target of [orchProc, ...workerProcs.map(w => w.proc)]) {
-            try { target.child.kill('SIGINT'); } catch { /* already gone */ }
+        for (const proc of processes) {
+            try { proc.child.kill('SIGINT'); } catch { /* already gone */ }
         }
-        const failed = probes.filter((p, i) => !p.ok || exited[i]).map(p => `${p.slug}:${p.port}`);
+        const failed = probeRows.filter(p => !p.ok).map(p => `${p.slug}:${p.port}`);
         throw new Error(`Agent startup failed for: ${failed.join(', ')}`);
     }
 
+    const orchestrator = allTargets[0];
     return {
-        orchestrator: { pid: orchProc.pid, port: orchestratorPort, process: orchProc },
-        workers: workerProcs.map(w => ({ pid: w.pid, port: w.port, repo: w.repo.name, hash: w.repo.hash, process: w.proc })),
-        probes,
+        orchestrator: { pid: spawned.get(orchestrator.port)?.pid ?? null, port: orchestratorPort, process: spawned.get(orchestratorPort) ?? null },
+        workers: allTargets.slice(1).map(target => ({ pid: spawned.get(target.port)?.pid ?? null, port: target.port, repo: target.repo, hash: target.repoRow.hash, process: spawned.get(target.port) ?? null })),
+        probes: probeRows,
         allHealthy,
         pids,
+        healthyCount: probeRows.filter(probe => probe.ok).length,
     };
 }
 
@@ -374,10 +384,11 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     emitBus(bus, 'W_discovery_complete', {
         repos_found: repos.length,
         agents_started: agents.pids.length,
+        agents_healthy: agents.healthyCount,
         orchestrator_port: agents.orchestrator?.port ?? 8777,
         all_healthy: agents.allHealthy,
     });
-    log(`[workbench] discovery_complete repos_found=${repos.length} agents_started=${agents.pids.length} all_healthy=${agents.allHealthy}\n`);
+    log(`[workbench] discovery_complete repos_found=${repos.length} agents_started=${agents.pids.length} agents_healthy=${agents.healthyCount} all_healthy=${agents.allHealthy}\n`);
 
     return { repos, agents, allHealthy: agents.allHealthy };
 }
@@ -416,7 +427,7 @@ async function logfmtDiscover(cwd) {
         lines.push(`  │ ${p.slug.padEnd(12)} │ ${String(p.port).padEnd(8)} │ ${status.padEnd(6)} │ ${repo.padEnd(33)} │`);
     }
     lines.push('  └──────────────┴──────────┴────────┴───────────────────────────────────┘');
-    lines.push(`  repos_found=${repos.length} agents_started=${agents.pids.length} all_healthy=${allHealthy}`);
+    lines.push(`  repos_found=${repos.length} agents_started=${agents.pids.length} agents_healthy=${agents.healthyCount} all_healthy=${allHealthy}`);
     lines.push('');
     process.stdout.write(lines.join('\n') + '\n');
 

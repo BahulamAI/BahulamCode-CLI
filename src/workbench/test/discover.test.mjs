@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createServer } from 'node:net';
-import { discoverRepos, assertAgentPortsAvailable } from '../discover.mjs';
+import { discoverRepos, assertAgentPortsAvailable, startWorkbenchAgents } from '../discover.mjs';
 
 function makeGitRepo(dir) {
     fs.mkdirSync(dir, { recursive: true });
@@ -73,4 +73,22 @@ test('agent startup rejects a port already owned by another session', async () =
         await new Promise(resolve => server.close(resolve));
     }
     await assertAgentPortsAvailable([port]);
+});
+
+test('Workbench reuses healthy agents started by workbench init', async () => {
+    const repo = { root: '/tmp/registered-repo', name: 'registered-repo', hash: '0123456789abcdef' };
+    const workerPort = 20000 + (Number.parseInt(repo.hash.slice(0, 8), 16) % 20000);
+    const agents = await startWorkbenchAgents([repo], {
+        orchestratorPort: 18777,
+        probe: async url => ({
+            ok: true,
+            httpStatus: 200,
+            name: new URL(url).port === '18777' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker',
+        }),
+    });
+    assert.equal(agents.allHealthy, true);
+    assert.deepEqual(agents.pids, []);
+    assert.equal(agents.orchestrator.process, null);
+    assert.equal(agents.workers[0].process, null);
+    assert.deepEqual(agents.probes.map(probe => probe.port), [18777, workerPort]);
 });
