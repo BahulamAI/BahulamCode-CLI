@@ -84,6 +84,7 @@ test('Workbench reuses healthy agents started by workbench init', async () => {
             ok: true,
             httpStatus: 200,
             name: new URL(url).port === '18777' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker',
+            local: true,
         }),
     });
     assert.equal(agents.allHealthy, true);

@@ -85,7 +85,7 @@ let observe = () => {};
     const pluginRegistry = new PluginRegistry().scan();
     const toolExecutor = await createServeExecutor(pluginRegistry, modelOptions, managed !== null);
 
-    const agentCard = buildAgentCard({ agent, workflow, host, port });
+    const agentCard = buildAgentCard({ agent, workflow, host, port, local });
     const taskStore = new InMemoryTaskStore();
     const cancelledSet = new Set();
 
@@ -377,7 +377,7 @@ function findLocalAgent(agent, port, host) {
 }
 
 /** Map an agent/workflow target to the A2A agent-card shape (v1.0). */
-export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777 }) {
+export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777, local = false }) {
     const name = agent ? `Bahulam agent:${agent}` : `Bahulam workflow:${workflow}`;
     const desc = agent
         ? `Bahulam agent '${agent}' (npm-installed, A2A peer). Handles tasks autonomously via its sub-agent setup.`
@@ -394,7 +394,10 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
         }],
         provider: { organization: 'Bahulam', url: 'https://bahulam.ai' },
         version: '1.0.0',
-        capabilities: entry.capabilities,
+        capabilities: local ? {
+            ...entry.capabilities,
+            extensions: [...(entry.capabilities.extensions || []), 'workbench:local'],
+        } : entry.capabilities,
         securitySchemes: {},
         securityRequirements: [],
         defaultInputModes: ['text'],
@@ -616,12 +619,10 @@ async function createServeExecutor(pluginRegistry, modelOptions, managed) {
 function serveModelOptions(local, host) {
     const openRouterKey = process.env.OPENROUTER_API_KEY || null;
     const anthropicKey = process.env.ANTHROPIC_API_KEY || null;
-    if (!local || openRouterKey || anthropicKey) {
-        // Direct substrate: non-local serve always; local serve also when a
-        // provider key is present. In the isolated dev env the host `serve`
-        // process has no gateway service token and `bahulam login` targets
-        // prod, so the provider key is the one usable credential — mirroring
-        // `workbench send` / `--direct`.
+    if (!local) {
+        // Non-local `serve` uses direct provider credentials. Workbench local
+        // agents always use the configured Bahulam Gateway, even when a
+        // provider key is present in the shell environment.
         return { modelTransport: 'direct', credentials: { apiKey: anthropicKey, openRouterKey } };
     }
     const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

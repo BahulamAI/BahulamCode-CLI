@@ -155,6 +155,20 @@ export async function ensureRepoWorkstationInit(root, { quiet = false } = {}) {
         return { initialized: false, reason: 'already-configured' };
     }
     const { runWorkbenchInit } = await import('../factory/index.mjs');
+    // Local Workbench execution needs a per-repository agent definition before
+    // starting its worker. It must not require a separate OpenSandbox Compose
+    // profile for every discovered repo; sandbox setup remains an explicit
+    // workstation-init choice.
+    if (process.env.TARANG_ENV === 'local') {
+        try {
+            await runWorkbenchInit(['--dir', root, '--a2a-only', '--skip-agents', '--skip-health', '--skip-index']);
+            if (!quiet) process.stderr.write(`[workbench] agent_config_init ok repo=${path.basename(root)}\n`);
+            return { initialized: true, reason: 'local-a2a-only' };
+        } catch (error) {
+            if (!quiet) process.stderr.write(`[workbench] agent_config_init fail repo=${path.basename(root)} error=${error.message}\n`);
+            return { initialized: false, error: error.message };
+        }
+    }
     const {
         OPENSANDBOX_BUILD_CONTEXT_ENV,
         OPENSANDBOX_HOST_PORT_ENV,
@@ -216,11 +230,14 @@ export async function startWorkbenchAgents(repos, {
     for (const target of allTargets) {
         const card = await probe(target.url);
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
-        if (card.ok && card.name === expectedName) {
+        if (card.ok && card.name === expectedName && card.local === true) {
             probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
             const repoTag = target.repo ? ` repo=${target.repo}` : '';
             process.stderr.write(`[workbench] agent_reused ✓ slug=${target.slug} port=${target.port}${repoTag}\n`);
         } else {
+            if (card.ok && card.name === expectedName && card.local !== true) {
+                throw new Error(`Workbench agent on ${target.url} is running without --local; stop the old agent and rerun workbench init.`);
+            }
             spawnTargets.push(target);
         }
     }
@@ -247,18 +264,18 @@ export async function startWorkbenchAgents(repos, {
 
     for (const target of allTargets) {
         const proc = spawned.get(target.port);
-        let card = probes.get(target.port)?.ok ? { ok: true, httpStatus: probes.get(target.port).httpStatus, name: `Bahulam agent:${target.slug}` } : null;
+        let card = probes.get(target.port)?.ok ? { ok: true, local: true, httpStatus: probes.get(target.port).httpStatus, name: `Bahulam agent:${target.slug}` } : null;
         const attempts = proc ? 60 : 1;
         for (let attempt = 0; attempt < attempts; attempt += 1) {
             if (card) break;
             card = await probe(target.url);
             const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
-            if (card.ok && card.name === expectedName) break;
+            if (card.ok && card.name === expectedName && card.local === true) break;
             card = null;
             if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, 500));
         }
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
-        const ok = Boolean(card?.ok && card.name === expectedName);
+        const ok = Boolean(card?.ok && card.name === expectedName && card.local === true);
         probes.set(target.port, { ...target, ok, httpStatus: card?.httpStatus ?? null, error: ok ? null : (card?.error ?? 'Agent Card did not become healthy'), reused: !proc });
         if (ok) emitBus(bus, 'W_sandbox_ready', { agent_slug: target.slug, port: target.port, repo: target.repo ?? null, ok: true });
         const status = ok ? '✓' : '✗';

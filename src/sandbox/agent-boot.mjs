@@ -69,6 +69,7 @@ export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch
             name: typeof card.name === 'string' ? card.name : null,
             skills: Array.isArray(card.skills) ? card.skills : [],
             capabilities: card.capabilities && typeof card.capabilities === 'object' ? card.capabilities : null,
+            local: Array.isArray(card.capabilities?.extensions) && card.capabilities.extensions.includes('workbench:local'),
         };
     } catch (error) {
         if (error?.name === 'AbortError') return { ok: false, httpStatus: null, error: `probe timed out after ${timeoutMs}ms` };
@@ -84,8 +85,8 @@ export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch
  * card before reporting success. Caller owns teardown (AC-B3 is the loop's).
  */
 export async function startGeneratedAgents({
-    orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, host = '127.0.0.1',
-    extraArgs = [], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
+    orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, orchestratorCwd = cwd, workerCwd = cwd, host = '127.0.0.1',
+    extraArgs = ['--local'], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
     startupTimeoutMs = 30_000, probeIntervalMs = 500,
     spawnProcess = spawnServeProcess, assertPortsAvailable = assertAgentPortsAvailable,
 }) {
@@ -98,17 +99,34 @@ export async function startGeneratedAgents({
     for (const target of targets) {
         const url = agentCardUrl({ host, port: target.port });
         const card = await probe(url);
-        probes.push({ ...target, httpStatus: card.httpStatus, ok: card.ok && card.name === `Bahulam agent:${target.agent}`, error: card.error ?? null });
+        const cardMatches = card.ok && card.name === `Bahulam agent:${target.agent}`;
+        const local = card.local === true;
+        probes.push({
+            ...target,
+            httpStatus: card.httpStatus,
+            ok: cardMatches && local,
+            error: cardMatches && !local ? 'agent is running without --local' : (card.error ?? null),
+        });
     }
     // The orchestrator is shared across repos, while each repo has its own
     // worker port. A second `workbench init` therefore commonly finds the
     // orchestrator already running and must start only the new repo worker.
     const missingTargets = targets.filter(target => !probes.find(result => result.agent === target.agent)?.ok);
     if (missingTargets.length === 0) return { processes: [], probes, reused: true };
+    const stale = probes.find(result => result.error === 'agent is running without --local');
+    if (stale) {
+        throw new Error(`Workbench agent on ${host}:${stale.port} is running without --local. Stop that old agent, then rerun workbench init.`);
+    }
     await assertPortsAvailable(missingTargets.map(target => target.port), host);
 
     const processes = missingTargets.map(target => spawnProcess({
-        ...target, host, cwd, args: extraArgs, env, log, detached,
+        ...target,
+        host,
+        cwd: target.agent === 'worker' ? workerCwd : orchestratorCwd,
+        args: extraArgs,
+        env,
+        log,
+        detached,
     }));
     for (const proc of processes) {
         const url = agentCardUrl({ host, port: proc.port });
@@ -116,15 +134,15 @@ export async function startGeneratedAgents({
         const attempts = Math.max(1, Math.ceil(startupTimeoutMs / probeIntervalMs));
         for (let attempt = 0; attempt < attempts; attempt += 1) {
             card = await probe(url);
-            if (card.ok && card.name === `Bahulam agent:${proc.agent}`) break;
+            if (card.ok && card.name === `Bahulam agent:${proc.agent}` && card.local === true) break;
             if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, probeIntervalMs));
         }
-        const expected = card.ok && card.name === `Bahulam agent:${proc.agent}`;
+        const expected = card.ok && card.name === `Bahulam agent:${proc.agent}` && card.local === true;
         const index = probes.findIndex(result => result.agent === proc.agent);
         probes[index] = { agent: proc.agent, pid: proc.pid, port: proc.port, httpStatus: card.httpStatus, ok: expected, error: expected ? null : (card.error ?? `unexpected agent card name: ${card.name ?? 'missing'}`) };
         if (!expected) {
             for (const other of processes) { try { other.child.kill('SIGINT'); } catch { /* already gone */ } }
-            throw new Error(`Agent card probe failed for ${proc.agent} on ${url}: ${probes[index].error}`);
+            throw new Error(`Agent card probe failed for ${proc.agent} on ${url}: ${probes[index].error || 'expected a local Workbench agent started with --local'}`);
         }
     }
     return { processes, probes, reused: false };

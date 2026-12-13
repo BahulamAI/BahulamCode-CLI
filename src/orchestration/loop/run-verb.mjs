@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import os from 'node:os';
 import { createLoopCoordinator } from './loop-coordinator.mjs';
 import { createTeardownManager } from './teardown.mjs';
 import { preflightRun, computeWorkerPort } from './preflight.mjs';
@@ -483,7 +484,8 @@ function makeServeAdapter({ teardown, state, projectRoot }) {
         const { processes } = await module.startGeneratedAgents({
           orchestratorPort: DEFAULTS.orchestratorPort,
           workerPort,
-          cwd: projectRoot,
+          orchestratorCwd: os.tmpdir(),
+          workerCwd: projectRoot,
           env: { ...process.env, BAHULAM_RUN_ID: runId },
         });
         for (const proc of processes) {

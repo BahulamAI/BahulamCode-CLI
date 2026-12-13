@@ -1,4 +1,5 @@
 import path from 'node:path';
+import os from 'node:os';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { runSetup, findDeployDir } from './setup.mjs';
@@ -7,7 +8,7 @@ import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs'
 import { buildProjectIndex } from './indexer.mjs';
 import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
 import { startGeneratedAgents } from '../sandbox/agent-boot.mjs';
-import { updateRegistryRow, defaultRegistryPath } from '../sandbox/registry.mjs';
+import { updateRegistryRow, writeAgentRegistry, defaultRegistryPath } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath, SANDBOX_MODES } from './workstation-config.mjs';
 
@@ -184,14 +185,26 @@ export async function runWorkbenchInit(args = []) {
     if (!opts.skipAgents && !opts.dryRun) {
         const workerPort = setupResult?.agentPort ?? null;
         if (workerPort == null) throw new Error('Starting A2A agents requires the completed setup step.');
-        const boot = await startGeneratedAgents({ workerPort, orchestratorPort: 8777, detached: true });
+        const boot = await startGeneratedAgents({
+            workerPort,
+            orchestratorPort: 8777,
+            orchestratorCwd: os.tmpdir(),
+            workerCwd: cwd,
+            extraArgs: ['--local'],
+            detached: true,
+        });
         agentsStarted = boot.probes.filter(p => p.ok).length;
         spawnedProcesses.push(...boot.processes.map(p => ({ agent: p.agent, pid: p.pid, port: p.port })));
         const startedAt = new Date().toISOString();
         for (const p of spawnedProcesses) {
             const rowId = p.agent === 'worker' ? `repo-${setupResult.projectHash}` : 'orchestrator';
             try {
-                updateRegistryRow(defaultRegistryPath(), row => row.id === rowId, () => ({ host_pid: p.pid, started_at: startedAt }));
+                const { registry, touched } = updateRegistryRow(
+                    defaultRegistryPath(),
+                    row => row.id === rowId,
+                    () => ({ host_pid: p.pid, started_at: startedAt }),
+                );
+                if (touched) writeAgentRegistry(registry, defaultRegistryPath());
             } catch { /* registry status write is best-effort; never fails init */ }
         }
         summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses };

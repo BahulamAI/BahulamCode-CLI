@@ -149,6 +149,7 @@ const UNIT_TESTS = [
     'test/test-checkpoints.mjs',
     'test/test-windows-slug.mjs',
     'test/test-connect-byok.mjs',
+    'test/test-workbench-rust-screen.mjs',
 ];
 
 // ── Integration tests ────────────────────────────────────────────────────────

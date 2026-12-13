@@ -43,6 +43,11 @@ test('buildAgentCard: worker card has non-empty skills[] + workbench capabilitie
   assert.equal(card.capabilities.extendedAgentCard, false);
 });
 
+test('buildAgentCard marks local Workbench agents so startup does not reuse non-local servers', () => {
+  const card = buildAgentCard({ agent: 'orchestrator', host: '127.0.0.1', port: 8777, local: true });
+  assert.ok(card.capabilities.extensions.includes('workbench:local'));
+});
+
 test('buildAgentCard: orchestrator card has coordination skills + capabilities', () => {
   const card = buildAgentCard({ agent: 'orchestrator', host: '127.0.0.1', port: 8777 });
 

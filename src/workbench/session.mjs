@@ -192,7 +192,8 @@ export async function runWorkbenchSession() {
 
     let app = null;
     let unsub = null;
-    if (interactive && canUseWorkbenchScreen()) {
+    const rustRequested = process.env.BAHULAM_TUI === 'rust';
+    if (interactive && !rustRequested && canUseWorkbenchScreen()) {
         app = await createInteractiveApp({ store, stdout: process.stdout, stderr: process.stderr, stdin: process.stdin });
         if (app.mode === 'ink') {
             unsub = attachBus(bus, (event) => { try { app.feed(event); } catch { /* ignore */ } });
@@ -253,8 +254,9 @@ export async function runWorkbenchSession() {
         if (targeted) {
             const match = workersByName.get(targeted[1]) ?? workersByHash.get(targeted[1]);
             if (!match) {
-                onStatus(`Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}`);
-                return false;
+                const answer = `Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}`;
+                onStatus(answer);
+                return { ok: false, answer };
             }
             worker = match;
             task = targeted[2].trim();
@@ -282,8 +284,22 @@ export async function runWorkbenchSession() {
         const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
         const answer = failed ? raw : extractAnswer(result);
         applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage, toolCalls: lastToolCalls });
-        return true;
+        return { ok: !failed, answer, repoName };
     };
+
+    if (rustRequested && interactive) {
+        const { createRustWorkbenchScreen } = await import('./rust-screen.mjs');
+        const rustScreen = createRustWorkbenchScreen({ onMessage: delegate, repos, workersByHash, workersByName, cwd });
+        if (rustScreen) {
+            try {
+                await rustScreen.done;
+            } finally {
+                rustScreen.dispose();
+                await teardownWorkbenchAgents(agents);
+            }
+            return 0;
+        }
+    }
 
     // Ink owns stdin and the alternate screen for the entire interactive session.
     const screen = await createWorkbenchScreen({

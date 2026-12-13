@@ -21,7 +21,7 @@ test('probeAgentCard: ok on a healthy card, facts only', async () => {
         res.end(JSON.stringify({
             name: 'Bahulam agent:worker',
             skills: [{ id: 'sandbox.exec', name: 'Sandbox execution', tags: ['worker'] }],
-            capabilities: { streaming: true },
+            capabilities: { streaming: true, extensions: ['workbench:local'] },
         }));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -31,6 +31,7 @@ test('probeAgentCard: ok on a healthy card, facts only', async () => {
     assert.equal(card.httpStatus, 200);
     assert.equal(card.skills.length, 1);
     assert.equal(card.capabilities.streaming, true);
+    assert.equal(card.local, true);
     await new Promise(resolve => server.close(resolve));
 });
 
@@ -56,6 +57,7 @@ test('startGeneratedAgents reuses healthy registered agent cards on repeated ini
             ok: true,
             httpStatus: 200,
             name: new URL(url).port === '18777' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker',
+            local: true,
         }),
     });
     assert.equal(result.reused, true);
@@ -63,13 +65,30 @@ test('startGeneratedAgents reuses healthy registered agent cards on repeated ini
     assert.deepEqual(result.probes.map(probe => probe.ok), [true, true]);
 });
 
+test('startGeneratedAgents rejects an existing non-local server with a restart hint', async () => {
+    await assert.rejects(startGeneratedAgents({
+        orchestratorPort: 18777,
+        workerPort: 18778,
+        probe: async url => ({
+            ok: true,
+            httpStatus: 200,
+            name: new URL(url).port === '18777' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker',
+            local: false,
+        }),
+    }), /running without --local/);
+});
+
 test('startGeneratedAgents reuses a shared orchestrator and starts the missing repo worker', async () => {
     let workerStarted = false;
     const spawned = [];
+    const spawnArgs = [];
+    const spawnCwds = [];
     let checkedPorts = null;
     const result = await startGeneratedAgents({
         orchestratorPort: 18777,
         workerPort: 18778,
+        workerCwd: '/repo-a',
+        orchestratorCwd: '/tmp',
         probeIntervalMs: 1,
         startupTimeoutMs: 10,
         probe: async url => {
@@ -79,12 +98,15 @@ test('startGeneratedAgents reuses a shared orchestrator and starts the missing r
                 ok: healthy,
                 httpStatus: healthy ? 200 : null,
                 name: healthy ? `Bahulam agent:${agent}` : null,
+                local: healthy,
                 error: healthy ? null : 'not running',
             };
         },
         assertPortsAvailable: async ports => { checkedPorts = ports; },
         spawnProcess: options => {
             spawned.push(options.agent);
+            spawnArgs.push(options.args);
+            spawnCwds.push(options.cwd);
             workerStarted = true;
             return {
                 pid: 43210,
@@ -97,6 +119,8 @@ test('startGeneratedAgents reuses a shared orchestrator and starts the missing r
     });
 
     assert.deepEqual(spawned, ['worker']);
+    assert.deepEqual(spawnArgs, [['--local']]);
+    assert.deepEqual(spawnCwds, ['/repo-a']);
     assert.deepEqual(checkedPorts, [18778]);
     assert.equal(result.processes.length, 1);
     assert.equal(result.probes.every(probe => probe.ok), true);
