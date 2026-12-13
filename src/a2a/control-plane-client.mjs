@@ -1,5 +1,5 @@
 /**
- * PRD-122(d) test HTTP adapter for `createManagedRuntime` (managed-runtime.mjs).
+ * Local/demo HTTP adapter for the managed A2A runtime and Workbench registry.
  *
  * Translates the in-process managed-runtime interface (camelCase) to the
  * Control Plane's demo-tier `/v1/agent-runtime/*` endpoints (snake_case),
@@ -14,31 +14,86 @@
  */
 
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
+import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 
 const EVENT_KIND = { started: 'task.accepted', completed: 'task.completed', failed: 'task.failed' };
 
 function controlPlaneUrl() {
-    return (process.env.BAHULAM_CONTROL_PLANE_URL || 'http://127.0.0.1:8165').replace(/\/+$/, '');
+    const saved = readWorkstationConfig().control_plane?.url;
+    const raw = process.env.BAHULAM_CONTROL_PLANE_URL || saved || 'http://127.0.0.1:8165';
+    const url = new URL(raw);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
+        throw new Error('Control Plane URL must use HTTPS, except for a loopback local development URL.');
+    }
+    if (url.username || url.password || url.search || url.hash) {
+        throw new Error('Control Plane URL cannot contain credentials, query parameters, or a fragment.');
+    }
+    return url.toString().replace(/\/+$/, '');
 }
 
-async function post(path, body) {
+async function request(method, path, body) {
     const { token } = new BahulamAuth().loadCredentials();
     if (!token) throw new Error('Sign in with the local Bahulam CLI before using --control-plane.');
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
-    const response = await fetch(`${controlPlaneUrl()}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`Control Plane ${path} returned ${response.status}: ${text}`);
-    return text ? JSON.parse(text) : {};
+    const response = await fetch(`${controlPlaneUrl()}${path}`, {
+        method, headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Control Plane ${path} returned HTTP ${response.status}.`);
+    return response.json();
+}
+
+const post = (path, body) => request('POST', path, body);
+
+export async function syncWorkbenchRoots(registry) {
+    const roots = registry.agents
+        .filter(row => row.kind === 'repository')
+        .map(row => ({
+            root_id: row.id,
+            canonical_path: row.project_root,
+            root_kind: row.root_kind,
+            access: row.access,
+            project_hash: row.project_hash ?? null,
+            agent_id: row.id,
+        }));
+    if (roots.some(root => typeof root.canonical_path !== 'string' || !root.canonical_path)) {
+        throw new Error('Every registered Workbench root needs a canonical local path before Control Plane sync.');
+    }
+    const result = await request('PUT', '/v1/agent-runtime/workbench', { roots });
+    const expectedIds = roots.map(root => root.root_id).sort();
+    const returnedIds = Array.isArray(result.root_ids) ? [...result.root_ids].sort() : [];
+    if (result.registered !== true || !result.workbench_id
+        || expectedIds.length !== returnedIds.length
+        || expectedIds.some((rootId, index) => rootId !== returnedIds[index])) {
+        throw new Error('Control Plane returned an invalid Workbench root-sync receipt.');
+    }
+    return { workbenchId: result.workbench_id, rootIds: result.root_ids };
+}
+
+export async function getWorkbenchInventory() {
+    return request('GET', '/v1/agent-runtime/workbench');
 }
 
 export function createControlPlaneHttpAdapter() {
     return {
+        async syncWorkbenchRoots(registry) {
+            return syncWorkbenchRoots(registry);
+        },
+
+        async getWorkbenchInventory() {
+            return getWorkbenchInventory();
+        },
+
         async registerRuntime(identity) {
             return post('/v1/agent-runtime/register', {
                 agent_id: identity.agentId,
                 process_instance_id: identity.processInstanceId,
                 role: identity.role,
                 agent_card_url: identity.agentCardUrl,
+                root_id: identity.rootId,
+                status: identity.status,
+                observed_at: identity.observedAt,
+                capabilities: identity.capabilities,
             });
         },
 

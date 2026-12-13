@@ -26,6 +26,7 @@ import {
 } from '../sandbox/agent-boot.mjs';
 import { defaultRegistryPath, loadAgentRegistry } from '../sandbox/registry.mjs';
 import { EventBus } from '../events/index.mjs';
+import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { createInteractiveApp, attachBus, createStore } from '../tui/index.mjs';
 
 // ─── 1.1 — discoverRepos(cwd) ───────────────────────────────────────────────
@@ -226,11 +227,15 @@ export async function startWorkbenchAgents(repos, {
     ];
 
     const probes = new Map();
+    const requireManaged = extraArgs.includes('--control-plane');
     const spawnTargets = [];
     for (const target of allTargets) {
         const card = await probe(target.url);
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
         if (card.ok && card.name === expectedName && card.local === true) {
+            if (requireManaged && !card.managed) {
+                throw new Error(`Workbench agent on ${target.url} is running without --control-plane; stop it and rerun Workbench discovery.`);
+            }
             probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
             const repoTag = target.repo ? ` repo=${target.repo}` : '';
             process.stderr.write(`[workbench] agent_reused ✓ slug=${target.slug} port=${target.port}${repoTag}\n`);
@@ -388,10 +393,20 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
         }
     }
 
-    // Step 3: spawn agents + probe
+    // Step 3: publish the configured roots before managed processes register.
     let agents;
     try {
-        agents = await startWorkbenchAgents(repos, { bus });
+        const workstationConfig = readWorkstationConfig();
+        const managed = workstationConfig.control_plane?.enabled === true;
+        if (managed) {
+            const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
+            await syncConfiguredWorkbench();
+        }
+        // Step 4: spawn agents + probe.
+        agents = await startWorkbenchAgents(repos, {
+            bus,
+            extraArgs: ['--local', ...(managed ? ['--control-plane'] : [])],
+        });
     } catch (error) {
         log(`[workbench] ✗ Agent startup failed: ${error.message}\n`);
         emitBus(bus, 'W_discovery_complete', { repos_found: repos.length, agents_started: 0, orchestrator_port: 8777, all_healthy: false });

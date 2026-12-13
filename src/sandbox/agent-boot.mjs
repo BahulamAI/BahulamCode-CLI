@@ -70,6 +70,7 @@ export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch
             skills: Array.isArray(card.skills) ? card.skills : [],
             capabilities: card.capabilities && typeof card.capabilities === 'object' ? card.capabilities : null,
             local: Array.isArray(card.capabilities?.extensions) && card.capabilities.extensions.includes('workbench:local'),
+            managed: Array.isArray(card.capabilities?.extensions) && card.capabilities.extensions.includes('workbench:managed'),
         };
     } catch (error) {
         if (error?.name === 'AbortError') return { ok: false, httpStatus: null, error: `probe timed out after ${timeoutMs}ms` };
@@ -96,11 +97,15 @@ export async function startGeneratedAgents({
         { agent: 'worker', port: workerPort },
     ];
     const probes = [];
+    const requireManaged = extraArgs.includes('--control-plane');
     for (const target of targets) {
         const url = agentCardUrl({ host, port: target.port });
         const card = await probe(url);
         const cardMatches = card.ok && card.name === `Bahulam agent:${target.agent}`;
         const local = card.local === true;
+        if (card.ok && card.name === `Bahulam agent:${target.agent}` && local && requireManaged && !card.managed) {
+            throw new Error(`Workbench agent on ${host}:${target.port} is running without --control-plane. Stop it, then rerun workbench init.`);
+        }
         probes.push({
             ...target,
             httpStatus: card.httpStatus,

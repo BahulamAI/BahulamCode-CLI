@@ -296,6 +296,17 @@ async function main() {
       }
       return;
     }
+    if (subcommandArgs[0] === 'sync') {
+      try {
+        const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
+        const receipt = await syncConfiguredWorkbench({ enable: true });
+        process.stdout.write(`Control Plane synced ${receipt.rootIds.length} Workbench root(s) (workbench ${receipt.workbenchId}).\n`);
+      } catch (err) {
+        process.stderr.write(paint.state.danger('✗ workbench sync failed: ' + err.message) + '\n');
+        process.exitCode = 1;
+      }
+      return;
+    }
     if (subcommandArgs[0] === 'status' || subcommandArgs[0] === 'health') {
       const { workbenchStatusVerb } = await import('../orchestration/loop/index.mjs');
       try {
@@ -308,7 +319,7 @@ async function main() {
       return;
     }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--dry-run]\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--control-plane] [--dry-run]\n       bahulam workbench sync\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status [--control-plane] [--json]\n');
       process.exitCode = 2;
       return;
     }
@@ -478,13 +489,14 @@ async function main() {
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
     bahulam workbench init         One-shot local Workbench + agent config setup (PRD-122 rev 4)
+    bahulam workbench sync         Sync registered roots with the configured Control Plane
     bahulam workbench send <id> <task>  Submit a task to a registered A2A agent
     bahulam workbench delegate <id> <task>  Route a task through the orchestrator to a registered worker
     bahulam workbench dashboard         View local A2A agents, tasks and observed usage
     bahulam workbench logs [--task <id>] [--agent <id>]  Read recent Workbench events in the terminal
     bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
     bahulam workbench repo add|list|update|remove  Manage Workbench registry rows (root-kind, access)
-    bahulam workbench status       Probe spawned Workbench agents (B.health_last_verified)
+    bahulam workbench status       Probe local agents; --control-plane lists synced roots and runtime routes
     bahulam run "<task>"           Run the A2A execution loop (S1-S9)
     bahulam run --task "<task>"    Same, via flag (TTY: task typed Enter-sends; non-TTY: stdin)
     bahulam replay <transcript>    Re-render a recorded run (identical event sequence)

@@ -5,7 +5,7 @@ const isId = value => typeof value === 'string' && value.trim().length > 0;
 const instructionHash = instruction => createHash('sha256').update(instruction).digest('hex');
 
 /** Agent-side boundary. The adapter owns credentials, policy and durable storage. */
-export function createManagedRuntime(adapter, entry) {
+export function createManagedRuntime(adapter, entry, { capabilities = [] } = {}) {
     for (const method of adapterMethods) {
         if (typeof adapter?.[method] !== 'function') throw new Error(`Managed A2A adapter must implement ${method}.`);
     }
@@ -17,13 +17,18 @@ export function createManagedRuntime(adapter, entry) {
         // orchestrator); agent_slug is the agent *role* (worker/orchestrator)
         // the registration contract actually expects.
         role: entry.agent_slug,
+        rootId: entry.agent_slug === 'worker' ? entry.id : null,
         agentCardUrl: entry.agent_card_url,
+        status: 'ready',
+        observedAt: new Date().toISOString(),
+        capabilities: [...new Set(capabilities.filter(value => typeof value === 'string'))],
     });
 
     return {
         async register() {
             const receipt = await invoke('registerRuntime', identity, 'Control Plane registration failed.');
             if (receipt?.registered !== true) throw new Error('Control Plane registration was rejected.');
+            return identity;
         },
 
         async claim({ dispatchRef, taskId, instruction, workerId, operation }) {

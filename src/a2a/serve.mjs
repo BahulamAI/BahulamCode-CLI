@@ -59,7 +59,10 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
         throw new Error('Managed A2A requires a local Workbench orchestrator or worker.');
     }
     const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host) : null;
-    const managed = controlPlane ? createManagedRuntime(controlPlane, registeredAgent) : null;
+    const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane) });
+    const managed = controlPlane
+        ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id) })
+        : null;
 let observe = () => {};
     if (local && !workflow && ['orchestrator', 'worker'].includes(agent)) {
         try {
@@ -85,7 +88,6 @@ let observe = () => {};
     const pluginRegistry = new PluginRegistry().scan();
     const toolExecutor = await createServeExecutor(pluginRegistry, modelOptions, managed !== null);
 
-    const agentCard = buildAgentCard({ agent, workflow, host, port, local });
     const taskStore = new InMemoryTaskStore();
     const cancelledSet = new Set();
 
@@ -289,7 +291,23 @@ let observe = () => {};
     return new Promise((resolve, reject) => {
         const server = app.listen(port, host, async () => {
             if (managed) {
-                try { await managed.register(); }
+                try {
+                    const identity = await managed.register();
+                    try {
+                        const { registry, touched } = updateRegistryRow(
+                            defaultRegistryPath(),
+                            row => row.id === identity.agentId,
+                            () => ({
+                                managed: true,
+                                process_instance_id: identity.processInstanceId,
+                                runtime_status: identity.status,
+                                runtime_observed_at: identity.observedAt,
+                                capabilities: identity.capabilities,
+                            }),
+                        );
+                        if (touched) writeAgentRegistry(registry);
+                    } catch { /* local journal is a cache; successful CP registration stands */ }
+                }
                 catch (error) { server.close(() => reject(error)); return; }
                 ready = true;
             }
@@ -377,7 +395,7 @@ function findLocalAgent(agent, port, host) {
 }
 
 /** Map an agent/workflow target to the A2A agent-card shape (v1.0). */
-export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777, local = false }) {
+export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777, local = false, managed = false }) {
     const name = agent ? `Bahulam agent:${agent}` : `Bahulam workflow:${workflow}`;
     const desc = agent
         ? `Bahulam agent '${agent}' (npm-installed, A2A peer). Handles tasks autonomously via its sub-agent setup.`
@@ -396,7 +414,11 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
         version: '1.0.0',
         capabilities: local ? {
             ...entry.capabilities,
-            extensions: [...(entry.capabilities.extensions || []), 'workbench:local'],
+            extensions: [...new Set([
+                ...(entry.capabilities.extensions || []),
+                'workbench:local',
+                ...(managed ? ['workbench:managed'] : []),
+            ])],
         } : entry.capabilities,
         securitySchemes: {},
         securityRequirements: [],

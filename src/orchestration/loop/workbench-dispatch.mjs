@@ -123,8 +123,13 @@ export async function workbenchRepoVerb(argv, io = { out: process.stdout, err: p
     // (CODE-repo-dispatch regression). Concrete per-verb handlers (from
     // workbench-commands.mjs) keep the options-object signature.
     const result = typeof concrete === 'function'
-      ? handler(buildHandlerOptions(opts))
+      ? await handler(buildHandlerOptions(opts))
       : await handler(argv, io);
+    if (opts.verb !== 'list') {
+      const { syncConfiguredWorkbench } = await import('../../a2a/workbench-registration.mjs');
+      const receipt = await syncConfiguredWorkbench();
+      if (receipt?.workbenchId) io.err.write(`Control Plane synced ${receipt.rootIds.length} Workbench root(s).\n`);
+    }
     renderRepoResult(opts, result, io);
     return 0;
   } catch (error) {
@@ -158,18 +163,53 @@ function renderRepoResult(opts, result, io) {
 }
 
 export async function workbenchStatusVerb(argv, io = { out: process.stdout, err: process.stderr }) {
-  const opts = { json: false, registryPath: null, timeoutMs: 5000, help: false };
+  const opts = { json: false, registryPath: null, timeoutMs: 5000, help: false, controlPlane: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--json') opts.json = true;
+    else if (arg === '--control-plane') opts.controlPlane = true;
     else if (arg === '--registry' || arg === '--registry-path') opts.registryPath = argv[++i] ?? null;
     else if (arg === '--timeout-ms') opts.timeoutMs = parseInt(argv[++i], 10) || 5000;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else throw new Error(`Unknown workbench status flag: ${arg}`);
   }
   if (opts.help) {
-    io.err.write('Usage: bahulam workbench status [--json] [--timeout-ms N]\n');
+    io.err.write('Usage: bahulam workbench status [--json] [--timeout-ms N] [--control-plane]\n');
     return 0;
+  }
+  if (opts.controlPlane) {
+    try {
+      const { createControlPlaneHttpAdapter } = await import('../../a2a/control-plane-client.mjs');
+      const inventory = await createControlPlaneHttpAdapter().getWorkbenchInventory();
+      if (opts.json) {
+        io.out.write(`${JSON.stringify(inventory, null, 2)}\n`);
+        return 0;
+      }
+      io.out.write(`Control Plane Workbench ${inventory.workbench_id} · observed ${inventory.observed_at}\n`);
+      for (const root of inventory.roots ?? []) {
+        const runtime = (inventory.runtimes ?? []).find(item => item.agent_id === root.agent_id);
+        io.out.write(`\n${root.root_id}  ${root.root_kind}  ${root.access}\n`);
+        io.out.write(`  path: ${root.canonical_path}\n`);
+        io.out.write(`  project hash: ${root.project_hash ?? '-'}\n`);
+        io.out.write(`  worker: ${root.agent_id}\n`);
+        io.out.write(`  route: ${runtime?.agent_card_url ?? 'not registered'}\n`);
+        io.out.write(`  runtime: ${runtime ? `${runtime.status} · ${runtime.observed_at} · process ${runtime.process_instance_id}` : 'not registered'}\n`);
+      }
+      for (const runtime of inventory.runtimes ?? []) {
+        if (runtime.role === 'orchestrator' || !(inventory.roots ?? []).some(root => root.agent_id === runtime.agent_id)) {
+          io.out.write(`\n${runtime.agent_id}  ${runtime.role}\n`);
+          io.out.write(`  route: ${runtime.agent_card_url}\n`);
+          io.out.write(`  runtime: ${runtime.status} · ${runtime.observed_at} · process ${runtime.process_instance_id}\n`);
+        }
+      }
+      if (!(inventory.roots ?? []).length && !(inventory.runtimes ?? []).length) {
+        io.out.write('No Workbench roots or runtime routes have been synced for this Bahulam account.\n');
+      }
+      return 0;
+    } catch (error) {
+      io.err.write(`Control Plane Workbench status failed: ${error.message}\n`);
+      return 1;
+    }
   }
   const { module } = await resolveHandler({
     specs: WORKBENCH_STATUS_SPECS,

@@ -10,6 +10,9 @@ const labels = { 'task.submitted': 'Task submitted', 'task.started': 'Execution 
     'context.instructions': 'Agent instructions provided', 'context.document': 'Instruction or skill file activity' };
 const failures = new Set(['Failed', 'Canceled']);
 let state = { agents: [], events: [] };
+let viewState = state;
+let controlPlaneInventory = null;
+let selectedProjectId = '';
 let selectedRun = '';
 let selectedEvent = '';
 let signature = '';
@@ -41,14 +44,100 @@ function tokens(models, field) {
 const tokenText = value => value == null ? '—' : number.format(value);
 
 function displayName(id) {
-    const agent = state.agents.find(item => item.id === id);
+    const agent = viewState.agents.find(item => item.id === id);
     return agent?.repo ? `Worker · ${agent.repo}` : id === 'orchestrator' ? 'Orchestrator' : id || 'Unknown agent';
 }
 
+function inventoryRoots() {
+    return controlPlaneInventory?.roots || state.agents.filter(agent => agent.kind === 'repository').map(agent => ({
+        root_id: agent.id, agent_id: agent.id, canonical_path: agent.projectRoot || agent.repo || agent.id,
+    }));
+}
+
+function projectGroups(roots = inventoryRoots()) {
+    const groups = new Map();
+    const normalized = roots.map(root => ({ ...root, path: String(root.canonical_path || '').replace(/\/+$/, '') }));
+    for (const root of normalized) {
+        const parent = normalized
+            .filter(candidate => candidate.root_id !== root.root_id && root.path.startsWith(`${candidate.path}/`))
+            .sort((a, b) => b.path.length - a.path.length)[0] || root;
+        if (!groups.has(parent.root_id)) groups.set(parent.root_id, { root: parent, roots: [] });
+        groups.get(parent.root_id).roots.push(root);
+    }
+    return [...groups.values()].sort((a, b) => a.root.path.localeCompare(b.root.path));
+}
+
+function pathName(value) { return String(value || '').replace(/\/+$/, '').split('/').filter(Boolean).at(-1) || value || 'Project'; }
+
+function updateProjectScopeOptions() {
+    const select = element('project-scope');
+    const previous = selectedProjectId;
+    const groups = projectGroups();
+    select.replaceChildren(new Option('All projects and roots', ''));
+    for (const group of groups) {
+        const options = document.createElement('optgroup');
+        options.label = `${pathName(group.root.path)} project`;
+        const project = new Option(`All ${group.roots.length} roots · ${group.root.path}`, `group:${group.root.root_id}`);
+        project.title = group.root.path;
+        options.append(project);
+        for (const root of group.roots) {
+            const label = root.root_id === group.root.root_id ? `${pathName(root.path)} · project root` : `↳ ${pathName(root.path)}`;
+            const option = new Option(label, `root:${root.root_id}`);
+            option.title = root.path;
+            options.append(option);
+        }
+        select.append(options);
+    }
+    const validValues = new Set(groups.flatMap(group => [`group:${group.root.root_id}`, ...group.roots.map(root => `root:${root.root_id}`)]));
+    selectedProjectId = validValues.has(previous) ? previous : '';
+    select.value = selectedProjectId;
+}
+
+function selectedRoots() {
+    if (!selectedProjectId) return projectGroups().flatMap(group => group.roots);
+    const [scope, rootId] = selectedProjectId.split(':', 2);
+    const group = projectGroups().find(item => item.root.root_id === rootId || item.roots.some(root => root.root_id === rootId));
+    if (!group) return [];
+    return scope === 'group' ? group.roots : group.roots.filter(root => root.root_id === rootId);
+}
+
+function scopedWorkbenchState() {
+    if (!selectedProjectId) return state;
+    const scopedRoots = selectedRoots();
+    if (!scopedRoots.length) return state;
+    const agentIds = new Set(scopedRoots.map(root => root.agent_id));
+    const taskIds = new Set(state.events.filter(event => agentIds.has(event.agentId) || agentIds.has(event.targetWorkerId))
+        .flatMap(event => [event.taskId, event.parentTaskId]).filter(Boolean));
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const event of state.events) {
+            if (taskIds.has(event.taskId) || taskIds.has(event.parentTaskId)) {
+                for (const id of [event.taskId, event.parentTaskId]) {
+                    if (id && !taskIds.has(id)) { taskIds.add(id); changed = true; }
+                }
+            }
+        }
+    }
+    const events = state.events.filter(event => agentIds.has(event.agentId) || agentIds.has(event.targetWorkerId)
+        || taskIds.has(event.taskId) || taskIds.has(event.parentTaskId));
+    const capabilityRows = scopedRoots.map(root => state.capabilities?.byRoot?.[root.canonical_path]).filter(Boolean);
+    const capabilities = state.capabilities?.byRoot ? {
+        skills: [...new Set(capabilityRows.flatMap(row => row.skills || []))].sort(),
+        mcpServers: [...new Set(capabilityRows.flatMap(row => row.mcpServers || []))].sort(),
+    } : state.capabilities;
+    return {
+        ...state,
+        agents: state.agents.filter(agent => agent.id === 'orchestrator' || agentIds.has(agent.id)),
+        events,
+        capabilities,
+    };
+}
+
 function groups() {
-    const parents = new Map(state.events.filter(row => row.taskId && row.parentTaskId).map(row => [row.taskId, row.parentTaskId]));
+    const parents = new Map(viewState.events.filter(row => row.taskId && row.parentTaskId).map(row => [row.taskId, row.parentTaskId]));
     const runs = new Map();
-    for (const event of state.events) {
+    for (const event of viewState.events) {
         if (!event.taskId) continue;
         let id = event.taskId;
         const visited = new Set();
@@ -61,8 +150,8 @@ function groups() {
 
 function agentStatus(agent) {
     const tasks = new Map();
-    const instance = state.events.findLast(event => event.agentId === agent.id && event.kind === 'agent.online')?.processInstanceId;
-    for (const event of state.events) {
+    const instance = viewState.events.findLast(event => event.agentId === agent.id && event.kind === 'agent.online')?.processInstanceId;
+    for (const event of viewState.events) {
         if (event.agentId === agent.id && event.processInstanceId === instance && taskStates[event.kind]) {
             tasks.set(event.taskId, taskStates[event.kind]);
         }
@@ -76,7 +165,7 @@ function agentStatus(agent) {
 function renderAgents() {
     const list = element('agent-list');
     const open = new Set([...list.querySelectorAll('details[open]')].map(item => item.dataset.agentId));
-    list.replaceChildren(...state.agents.map(agent => {
+    list.replaceChildren(...viewState.agents.map(agent => {
         const card = node('details', '', 'agent');
         card.open = open.has(agent.id);
         card.dataset.agentId = agent.id;
@@ -91,14 +180,14 @@ function renderAgents() {
             if (profile.tools.length) card.append(node('p',`Configured tools: ${profile.tools.join(', ')}`));
             if (profile.name === 'repo-explorer') card.append(node('p','Local specialist profile. It has no separate Agent Card.'));
         }
-        const setup = state.events.findLast(event => event.agentId === agent.id && event.kind === 'workbench.configured');
+        const setup = viewState.events.findLast(event => event.agentId === agent.id && event.kind === 'workbench.configured');
         if (setup) {
             card.append(node('h3', 'Last Workbench configuration'), node('p', new Date(setup.time).toLocaleString()));
             for (const profile of setup.profiles) card.append(node('p', `${profile.name} · ${profile.action}`));
         }
         return card;
     }));
-    if (!state.agents.length) list.append(node('p','No registered agents. Run workbench init for a repository.','empty'));
+    if (!viewState.agents.length) list.append(node('p','No agents are registered in this project scope.','empty'));
 }
 
 function renderModels(models) {
@@ -137,7 +226,7 @@ function renderModels(models) {
 }
 
 function renderCapabilities(events) {
-    const catalogs = [state.capabilities, ...state.agents.map(agent => state.events.findLast(event => event.agentId === agent.id && event.kind === 'agent.capabilities'))].filter(Boolean);
+    const catalogs = [viewState.capabilities, ...viewState.agents.map(agent => viewState.events.findLast(event => event.agentId === agent.id && event.kind === 'agent.capabilities'))].filter(Boolean);
     const selectScope = element('usage-scope').value === 'task';
     text('capability-scope', selectScope ? 'Usage in selected task' : 'Usage across recent runs');
     const definitions = [
@@ -151,7 +240,7 @@ function renderCapabilities(events) {
             for (const name of catalog[key] || []) items.set(name, { count: 0, label: key === 'mcpServers' ? 'Configured' : 'Available' });
         }
         if (key === 'subagents') {
-            for (const agent of state.agents.filter(item => item.kind === 'repository')) {
+            for (const agent of viewState.agents.filter(item => item.kind === 'repository')) {
                 items.set(displayName(agent.id), { count: 0, label: 'A2A worker' });
                 for (const profile of agent.profiles.filter(item => item.name === 'repo-explorer')) {
                     if (!items.has(profile.name)) items.set(profile.name, { count: 0, label: 'Available' });
@@ -291,7 +380,7 @@ function renderTaskContext(events) {
     }
     const target = events.find(event => event.targetWorkerId)?.targetWorkerId;
     const submitted = events[0].time;
-    const setup = state.events.findLast(event => event.agentId === target && event.kind === 'workbench.configured' && event.time <= submitted);
+    const setup = viewState.events.findLast(event => event.agentId === target && event.kind === 'workbench.configured' && event.time <= submitted);
     if (setup) {
         panel.append(node('p', `Workbench init · ${new Date(setup.time).toLocaleString()} · ${setup.profiles.map(profile => `${profile.name} ${profile.action}`).join(' · ')}`, 'context-note'));
     }
@@ -316,7 +405,7 @@ function renderTaskContext(events) {
     }
     panel.append(audit);
     panel.append(records, node('p', 'A2A task records live in the agent processes. The disk journal stores event metadata.', 'context-note'));
-    if (state.journalDirectory) panel.append(node('p', `Event journal · ${state.journalDirectory}`, 'context-note journal-file'));
+    if (viewState.journalDirectory) panel.append(node('p', `Event journal · ${viewState.journalDirectory}`, 'context-note journal-file'));
 }
 
 function showDetails(event) {
@@ -355,7 +444,7 @@ function renderTimeline() {
     select.value = selectedRun;
     const events = runs.find(([id]) => id === selectedRun)?.[1] || [];
     renderTaskContext(events);
-    const usageEvents = element('usage-scope').value === 'task' ? events : state.events;
+    const usageEvents = element('usage-scope').value === 'task' ? events : viewState.events;
     renderModels(usageEvents.filter(event => event.kind === 'model.response'));
     renderCapabilities(usageEvents);
     const current = [...events].reverse().find(event => event.taskId === selectedRun && taskStates[event.kind]);
@@ -392,20 +481,119 @@ function renderTimeline() {
 }
 
 function render() {
-    const models = state.events.filter(event => event.kind === 'model.response');
+    updateProjectScopeOptions();
+    viewState = scopedWorkbenchState();
+    const models = viewState.events.filter(event => event.kind === 'model.response');
     const cost = tally(models);
     const input = tokens(models,'inputTokens');
     const output = tokens(models,'outputTokens');
-    text('online-count',state.agents.filter(agent => agent.availability === 'online').length);
-    text('registered-count',`${state.agents.length} registered endpoints`);
-    text('task-count',new Set(state.events.filter(event => event.taskId).map(event => event.taskId)).size);
-    text('handoff-count',`${state.events.filter(event => event.kind === 'handoff.sent').length} A2A handoffs sent`);
+    text('online-count',viewState.agents.filter(agent => agent.availability === 'online').length);
+    text('registered-count',`${viewState.agents.length} registered endpoints`);
+    text('task-count',new Set(viewState.events.filter(event => event.taskId).map(event => event.taskId)).size);
+    text('handoff-count',`${viewState.events.filter(event => event.kind === 'handoff.sent').length} A2A handoffs sent`);
     text('token-count',input == null && output == null ? '—' : number.format((input || 0) + (output || 0)));
     text('cost-total',cost.count ? money.format(cost.sum) : '—');
     text('cost-coverage',models.length ? `${cost.count} of ${models.length} responses priced` : 'Awaiting model responses');
     renderAgents(); renderTimeline();
 }
 
+function renderControlPlane(payload) {
+    const status = element('control-plane-connection');
+    const error = element('control-plane-error');
+    const summary = element('control-plane-summary');
+    const rootsTable = element('control-plane-roots');
+    const runtimesList = element('control-plane-runtimes');
+    error.hidden = !payload.error;
+    error.textContent = payload.error || '';
+    if (!payload.enabled) {
+        status.textContent = 'Not enabled';
+        status.dataset.tone = 'muted';
+        element('control-plane-refresh-time').textContent = '';
+        summary.replaceChildren(node('div', '', ''));
+        summary.firstChild.append(node('span', 'Managed sync'), node('strong', 'Opt in to register this Workbench'));
+        rootsTable.replaceChildren();
+        const row = node('tr');
+        const cell = node('td', payload.message || 'Run bahulam workbench init --control-plane to sync this Workbench.', 'empty');
+        cell.colSpan = 5; row.append(cell); rootsTable.append(row);
+        runtimesList.replaceChildren(node('p', 'No Control Plane processes have been queried.', 'empty'));
+        return;
+    }
+    const inventory = payload.inventory;
+    if (!inventory) return;
+    const previousScope = selectedProjectId;
+    controlPlaneInventory = inventory;
+    updateProjectScopeOptions();
+    if (previousScope !== selectedProjectId) render();
+    status.textContent = payload.error ? 'Unavailable' : 'Connected';
+    status.dataset.tone = payload.error ? 'error' : '';
+    if (payload.error) return;
+    element('control-plane-refresh-time').textContent = `Updated ${localTime(inventory.observed_at)}`;
+    const allRoots = inventory.roots || [];
+    const runtimes = inventory.runtimes || [];
+    const allGroups = projectGroups(allRoots);
+    const groups = !selectedProjectId ? allGroups : allGroups.flatMap(group => {
+        const [scope, rootId] = selectedProjectId.split(':', 2);
+        if (scope === 'group') return group.root.root_id === rootId ? [group] : [];
+        const root = group.roots.find(item => item.root_id === rootId);
+        return root ? [{ root: group.root, roots: [root] }] : [];
+    });
+    const roots = groups.flatMap(group => group.roots);
+    const agentIds = new Set(roots.map(root => root.agent_id));
+    const visibleRuntimes = runtimes.filter(runtime => !selectedProjectId || runtime.role === 'orchestrator' || agentIds.has(runtime.agent_id));
+    const ready = visibleRuntimes.filter(runtime => runtime.status === 'ready').length;
+    const cards = [
+        ['Workbench ID', inventory.workbench_id],
+        ['Registered roots', `${roots.length} / ${allRoots.length}`],
+        ['Registered processes', visibleRuntimes.length],
+        ['Reported ready', ready],
+    ];
+    summary.replaceChildren(...cards.map(([label, value]) => {
+        const card = node('div'); card.append(node('span', label), node('strong', String(value ?? '—'))); return card;
+    }));
+    rootsTable.replaceChildren(...groups.flatMap(group => {
+        const heading = node('tr', '', 'project-group');
+        const headingCell = node('th', '', 'project-group-title'); headingCell.colSpan = 5;
+        headingCell.append(node('span', `${pathName(group.root.path)} · ${group.roots.length} registered root${group.roots.length === 1 ? '' : 's'}`),
+            node('code', group.root.path));
+        heading.append(headingCell);
+        const rows = group.roots.map(root => {
+            const runtime = runtimes.find(item => item.agent_id === root.agent_id);
+            const row = node('tr');
+            const path = node('td', '', 'path-cell');
+            path.append(node('span', root.root_id), node('span', root.canonical_path, 'subtle'),
+                node('span', [root.root_kind, root.project_hash].filter(Boolean).join(' · '), 'subtle'));
+            const access = node('td', root.access || '—');
+            const worker = node('td', root.agent_id || '—');
+            const route = node('td', runtime?.agent_card_url || 'Not registered', 'route-cell');
+            const runtimeCell = node('td');
+            runtimeCell.append(badge(runtime?.status || 'Not registered', runtime?.status === 'ready' ? '' : 'muted'));
+            if (runtime) runtimeCell.append(node('span', `Observed ${localTime(runtime.observed_at)}`, 'subtle'));
+            row.append(path, access, worker, route, runtimeCell);
+            return row;
+        });
+        return [heading, ...rows];
+    }));
+    if (!roots.length) {
+        const row = node('tr'), cell = node('td', 'No Workbench roots have been synced.', 'empty');
+        cell.colSpan = 5; row.append(cell); rootsTable.append(row);
+    }
+    runtimesList.replaceChildren(...visibleRuntimes.map(runtime => {
+        const card = node('article', '', 'agent cp-runtime');
+        const heading = node('div', '', 'task-record-head');
+        heading.append(node('strong', `${runtime.agent_id} · ${runtime.role}`), badge(runtime.status, runtime.status === 'ready' ? '' : 'muted'));
+        card.append(heading, node('p', runtime.agent_card_url, 'path-cell'),
+            node('p', `Process ${runtime.process_instance_id} · observed ${localTime(runtime.observed_at)}`, 'subtle'),
+            node('p', runtime.capabilities?.length ? `Capabilities: ${runtime.capabilities.join(', ')}` : 'Capabilities not reported.', 'subtle'));
+        return card;
+    }));
+    if (!runtimes.length) runtimesList.append(node('p', 'No Control Plane processes have registered.', 'empty'));
+}
+
+element('project-scope').addEventListener('change', event => {
+    selectedProjectId = event.target.value;
+    render();
+    if (controlPlaneInventory) renderControlPlane({ enabled: true, inventory: controlPlaneInventory });
+});
 element('run-select').addEventListener('change',event => { selectedRun=event.target.value; selectedEvent=''; renderTimeline(); });
 element('usage-scope').addEventListener('change', renderTimeline);
 async function refresh() {
@@ -425,3 +613,16 @@ async function refresh() {
     } finally { setTimeout(refresh,2500); }
 }
 refresh();
+
+async function refreshControlPlane() {
+    try {
+        const response = await fetch('/api/control-plane/workbench', { signal: AbortSignal.timeout(6000) });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Control Plane inventory could not be read.');
+        renderControlPlane(payload);
+    } catch (cause) {
+        const message = cause instanceof Error ? cause.message : 'Control Plane inventory could not be read.';
+        renderControlPlane({ enabled: true, error: message });
+    } finally { setTimeout(refreshControlPlane, 10000); }
+}
+refreshControlPlane();

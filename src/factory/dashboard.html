@@ -10,11 +10,11 @@
 <body>
   <aside class="rail" aria-label="Workbench navigation">
     <a class="brand" href="/" aria-label="Bahulam Workbench"><span class="brand-mark" aria-hidden="true">✳</span><span>Bahulam<small>WORKBENCH</small></span></a>
-    <nav><a href="#activity" class="nav-current">Overview</a><a href="#usage">Usage</a><a href="#capabilities">Capabilities</a><a href="#context">Context</a></nav>
+    <nav><a href="#activity" class="nav-current">Overview</a><a href="#control-plane">Control Plane</a><a href="#usage">Usage</a><a href="#capabilities">Capabilities</a><a href="#context">Context</a></nav>
     <div class="rail-foot">Local Workbench</div>
   </aside>
   <main id="activity">
-    <header class="page-head"><h1>Workbench activity</h1><div class="freshness"><span id="connection" class="badge">Connecting</span><small id="refresh-time"></small></div></header>
+    <header class="page-head"><div><h1>Workbench activity</h1><label class="scope-control" for="project-scope">Project scope <select id="project-scope"><option value="">All projects and roots</option></select></label></div><div class="freshness"><span id="connection" class="badge">Connecting</span><small id="refresh-time"></small></div></header>
     <p id="connection-error" class="notice error" role="status" hidden></p>
     <section class="stats" aria-label="Observed activity totals">
       <div><span>Agents online</span><strong id="online-count">—</strong><small id="registered-count">Registered endpoints</small></div>
@@ -42,6 +42,19 @@
       <div id="capability-panels" class="capability-panels"></div>
     </section>
     <section id="agents" class="agents-section" aria-labelledby="agents-title"><div class="section-head"><h2 id="agents-title">Agents</h2><span>Registry + Agent Card health</span></div><div id="agent-list" class="agent-list"></div></section>
+    <section id="control-plane" class="panel" aria-labelledby="control-plane-title">
+      <header class="panel-head"><h2 id="control-plane-title">Control Plane inventory</h2><div class="freshness"><span id="control-plane-connection" class="badge" data-tone="muted">Checking</span><small id="control-plane-refresh-time"></small></div></header>
+      <p id="control-plane-error" class="notice error" role="status" hidden></p>
+      <div id="control-plane-summary" class="cp-summary"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Registered root / path</th><th scope="col">Access</th><th scope="col">Worker</th><th scope="col">Agent Card route</th><th scope="col">Runtime</th></tr></thead>
+          <tbody id="control-plane-roots"><tr><td colspan="5" class="empty">Loading Control Plane inventory…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="cp-runtime-list"><h3>Registered processes</h3><div id="control-plane-runtimes" class="agent-list"><p class="empty">Loading process registrations…</p></div></div>
+      <p class="context-note">Paths and routes are metadata. The Control Plane cannot access local files through a registered path or loopback Agent Card.</p>
+    </section>
     <section id="context" class="panel" aria-labelledby="context-title">
       <header class="panel-head"><h2 id="context-title">Task context</h2><label for="run-select">Task run</label><select id="run-select"><option value="">No tasks yet</option></select></header>
       <div id="run-context" class="run-context"></div>

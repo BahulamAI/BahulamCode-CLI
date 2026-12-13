@@ -8,6 +8,8 @@ import { readWorkbenchPeerToken } from './peer-auth.mjs';
 import { SkillsLoader } from '../skills/loader.mjs';
 import { loadSettings } from '../config/settings.mjs';
 import { PluginRegistry } from '../plugins/registry.mjs';
+import { createControlPlaneHttpAdapter } from '../a2a/control-plane-client.mjs';
+import { readWorkstationConfig } from './workstation-config.mjs';
 
 const staticFiles = {
     '/': ['dashboard.html', 'text/html; charset=utf-8'],
@@ -25,15 +27,18 @@ async function configuredCapabilities(registry) {
         const available = await Promise.all(roots.map(async cwd => {
             const settings = await loadSettings({ cwd });
             return {
+                root: cwd,
                 skills: new SkillsLoader().load(cwd).list().map(skill => skill.name),
                 mcpServers: Object.keys(settings.mcpServers || {}),
             };
         }));
+        const byRoot = Object.fromEntries(available.map(item => [item.root, { skills: item.skills, mcpServers: item.mcpServers }]));
         inventoryCache = {
             key, refreshAt: Date.now() + 30000,
             data: {
                 skills: [...new Set(available.flatMap(item => item.skills))].sort(),
                 mcpServers: [...new Set([...available.flatMap(item => item.mcpServers), ...plugins.listMcpServers().map(server => server.name)])].sort(),
+                byRoot,
             },
         };
     }
@@ -108,6 +113,7 @@ async function snapshot() {
         const profiles = await Promise.all((worker ? ['worker', 'repo-explorer'] : ['orchestrator'])
             .map(slug => profile(path.join(agentDir, `${slug}.json`))));
         return { id: entry.id, kind: entry.kind, repo: worker ? path.basename(entry.project_root) : null,
+            projectRoot: worker ? entry.project_root : null,
             cardUrl: entry.agent_card_url, availability: await availability(entry.agent_card_url), profiles: profiles.filter(Boolean) };
     }));
     return { agents, events: readRecentRunEvents(), capabilities: await configuredCapabilities(registry),
@@ -134,11 +140,25 @@ export async function runWorkbenchDashboard(args = []) {
             if (requestUrl.pathname === '/api/workbench/task') {
                 const data = await lookupTask(requestUrl.searchParams.get('agent'), requestUrl.searchParams.get('id'));
                 res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+            } else if (requestUrl.pathname === '/api/control-plane/workbench') {
+                const config = readWorkstationConfig();
+                if (config.control_plane?.enabled !== true) {
+                    const data = { enabled: false, message: 'Run bahulam workbench init --control-plane to sync roots and register managed agents.' };
+                    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+                    return;
+                }
+                try {
+                    const inventory = await createControlPlaneHttpAdapter().getWorkbenchInventory();
+                    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ enabled: true, inventory }));
+                } catch (error) {
+                    const data = { enabled: true, error: error.message };
+                    res.writeHead(502, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+                }
             } else if (req.url === '/api/workbench') {
                 const data = await snapshot();
                 res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
-            } else if (Object.hasOwn(staticFiles, req.url)) {
-                const [file, contentType] = staticFiles[req.url];
+            } else if (Object.hasOwn(staticFiles, requestUrl.pathname)) {
+                const [file, contentType] = staticFiles[requestUrl.pathname];
                 const content = await readFile(new URL(file, import.meta.url));
                 res.writeHead(200, { 'Content-Type': contentType }).end(content);
             } else res.writeHead(404).end();

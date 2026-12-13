@@ -27,28 +27,42 @@ The sandbox worker stages the assigned root's Git `HEAD` and mounts it read-only
 
 ## Managed task flow
 
-1. `bahulam workbench init` registers the root and writes local role/configuration files. It does not claim the A2A process is running.
-2. A process supervisor starts the `orchestrator` and each root `worker`; each process publishes an Agent Card. The Workbench probes cards for current availability.
-3. The Control Plane authorizes a run/task/attempt and selects an agent identity. Its dispatcher sends the bounded task to that agent over A2A.
-4. An orchestrator delegation is first recorded and authorized as a child task; only then does it use `RemoteTrigger` to call the registered worker card.
+Steps 1–2 are implemented for the local/demo path when explicitly enabled. Steps 3–6 describe the target run/dispatch lifecycle; the CLI does not yet submit its user tasks to the Control Plane.
+
+1. `bahulam workbench init --control-plane`, bounded discovery in an enabled profile, and `workbench repo add|update|remove` maintain local roots and role/configuration files. The **CLI** separately posts the authenticated root manifest with stable root IDs, canonical paths, root kind, repo refs, access policy, and worker identities. The Control Plane returns a Workbench ID, which the CLI stores in `~/.bahulam/factory/workstation.json`.
+2. A process supervisor starts the `orchestrator` and each root `worker`; each process publishes an Agent Card and registers its process-instance ID, role, agent ID, and route with the Control Plane. The Workbench probes cards for current availability. Process registration does not upload or replace the root manifest.
+3. The Control Plane authorizes a run/task/attempt and assigns the overall task to the Workbench orchestrator. It dispatches the bounded task over A2A.
+4. The orchestrator proposes overall decomposition and child delegation with the Control Plane. The child task/route is first recorded and authorized; only then does the orchestrator use `RemoteTrigger` to call the registered worker card.
 5. The runtime reports progress and final evidence with `run_id`, `task_id`, `attempt_id`, `agent_id`, `process_instance_id`, and `a2a_task_id`. The Control Plane validates and durably records those events.
 6. Cancellation, retries, stale attempts, and human acceptance are Control Plane decisions, not agent-local decisions.
 
+The demo Control Plane accepts the root manifest at `PUT /v1/agent-runtime/workbench`; this replaces the authenticated user's full root list. Process registration uses `POST /v1/agent-runtime/register`. Both endpoints currently write in-memory demo state. `/v1/workbenches` remains a separate domain workbench model with repo/document references and agent assignments, not local filesystem roots. Hosted persistence, multiple Workbench profiles per user, and remote paired-runtime routing are not implemented.
+
 ## Initial integration status
 
-The current `bahulam serve` and `RemoteTrigger` provide A2A transport. Workbench init writes a local endpoint registry and agent profiles. The Control Plane's runtime registration and event schemas are in `bahulam-control-plane/contracts/`; the detailed contract is in `bahulam-control-plane/docs/workbench-agent-runtime-contract.md`.
+There is one Workbench user experience (`bahulam workbench`) with deployment modes, not separate CLI and cloud Workbench products:
 
-Live Control Plane dispatch, authenticated runtime registration, durable event ingestion, process supervision, and a Workbench health/status command are not wired yet. Do not present local registry entries as live agents. Do not send secrets or broad filesystem permissions in A2A task bodies. Hosted orchestration cannot address a developer's loopback-only agent; it needs an authenticated outbound runtime connection or a reachable worker service.
+| Mode | Root and process management | Task routing and state | Observability |
+| --- | --- | --- | --- |
+| Local (default) | CLI/TUI owns the local registry and local Bahulam Code processes | Local orchestrator delegates directly over loopback A2A; local journals and agent task stores hold runtime state | CLI status plus the CLI-hosted browser dashboard, scoped by project/root |
+| Managed (current slice) | CLI/TUI still provisions local roots and agents, then syncs roots and process registrations to the Control Plane | User tasks still use the local A2A path; the demo Control Plane stores synced inventory and adapter records | Local browser dashboard shows local activity and caller-scoped Control Plane roots/routes. This is registration visibility, not managed run observability. |
+| Managed (target) | CLI/TUI provisions and syncs roots/runtimes; Control Plane is authoritative for managed registration and policy | CLI submits runs to the Control Plane; it authorizes dispatch/delegation and records task state/events while A2A carries bounded agent messages | The Workbench dashboard renders Control Plane run events and local agent health; a hosted Factory UI may provide the same account view |
+
+The local dashboard is part of Bahulam Code and is available with `bahulam workbench dashboard`; it is not a second Workbench runtime. The Factory web app is a hosted UI for managed Workbench state, not a prerequisite for managing a local Workbench.
+
+The current `bahulam serve` and `RemoteTrigger` provide A2A transport. Workbench init writes a local endpoint registry and agent profiles. `--control-plane` enables the HTTP runtime adapter; `workbench init --control-plane` first syncs roots and starts managed A2A processes. The Control Plane's demo scaffold includes root-sync, process-registration, dispatch/claim, delegation, and event endpoints plus schemas in `bahulam-control-plane/contracts/`; the detailed contract is in `bahulam-control-plane/docs/workbench-agent-runtime-contract.md`. Durable production dispatch is still pending.
+
+The CLI syncs roots and process registrations to the demo API when managed mode is explicitly enabled. `bahulam workbench status --control-plane` reads the caller-scoped inventory (roots, paths, access, agent mapping, Agent Card routes, and last reported runtime state); the normal `workbench status` continues to probe local agents. `bahulam workbench dashboard` shows the same Control Plane inventory in its **Control Plane** section. The browser calls a loopback-only CLI endpoint; the CLI keeps the Bahulam bearer token server-side. Control Plane run creation/dispatch, durable event ingestion, and hosted process supervision are not wired end to end. Local registry entries are configuration; probe Agent Cards before treating a process as live. Do not send secrets or broad filesystem permissions in A2A task bodies. Hosted orchestration cannot address a developer's loopback-only agent; it needs an authenticated outbound runtime connection or a reachable worker service.
 
 The Control Plane's API and Temporal worker must not execute repository tools on their own host. Hosted Bahulam Code execution belongs inside the scoped sandbox/worktree provisioned for the authorized attempt.
 
 ## Agent-side managed integration
 
-`runA2AServer({ controlPlane })` accepts an in-process adapter. These method names are an internal JavaScript interface. A future adapter must translate calls using the canonical Control Plane schemas and authenticated API. The local CLI does not select a managed adapter by default.
+`runA2AServer({ controlPlane })` accepts an in-process adapter. `bahulam serve --local --control-plane` selects the HTTP adapter, which uses the existing Bahulam login token for the demo Control Plane API. `workbench init --control-plane` enables that mode for the Workbench profile and persists the setting; the default local mode does not send registry data to the Control Plane.
 
 | Adapter method | Runtime expectation |
 | --- | --- |
-| `registerRuntime` | Authenticate and register the logical agent ID, new process instance ID, role, and Agent Card endpoint. The server accepts RPC requests after registration is acknowledged. |
+| `registerRuntime` | Authenticate and register the logical agent ID, new process instance ID, role, and Agent Card endpoint. This is called by each agent process and is separate from the CLI's target Workbench/root-manifest post. The server accepts RPC requests after registration is acknowledged. |
 | `claimDispatch` | Verify and atomically claim the dispatch reference for the intended agent and process. Bind the instruction digest, requested operation, optional delegated worker, and A2A task ID. Return the authorized run, task, and attempt IDs. |
 | `authorizeDelegation` | Record and authorize the child using the parent attempt and selected worker. Return a dispatch reference bound to that worker and instruction. The orchestrator sends the A2A message only after authorization. |
 | `recordEvent` | Commit and acknowledge correlated `started`, `completed`, or `failed` events. Use the event ID for idempotency. The runtime stops before execution if the start event is unacknowledged and withholds a successful result if the terminal event is unacknowledged. |

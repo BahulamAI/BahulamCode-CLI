@@ -177,6 +177,20 @@ export async function runWorkbenchInit(args = []) {
         summary.steps['build-index'] = { ok: true, skipped: true };
     }
 
+    const controlPlaneEnabled = opts.controlPlane || workstationConfig.control_plane?.enabled === true;
+    let controlPlaneReceipt = null;
+    if (!opts.dryRun && controlPlaneEnabled) {
+        const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
+        controlPlaneReceipt = await syncConfiguredWorkbench({ enable: opts.controlPlane });
+        summary.steps['control-plane-registration'] = {
+            ok: true,
+            workbenchId: controlPlaneReceipt.workbenchId,
+            rootsRegistered: controlPlaneReceipt.rootIds.length,
+        };
+    } else {
+        summary.steps['control-plane-registration'] = { ok: true, skipped: true };
+    }
+
     // Start (or reuse) the generated A2A servers by default. They are detached
     // npm processes so init can return while the workstation stays available.
     let agentsStarted = 0;
@@ -190,7 +204,7 @@ export async function runWorkbenchInit(args = []) {
             orchestratorPort: 8777,
             orchestratorCwd: os.tmpdir(),
             workerCwd: cwd,
-            extraArgs: ['--local'],
+            extraArgs: ['--local', ...(controlPlaneEnabled ? ['--control-plane'] : [])],
             detached: true,
         });
         agentsStarted = boot.probes.filter(p => p.ok).length;
@@ -230,6 +244,12 @@ export async function runWorkbenchInit(args = []) {
     summary.peerTokenIssued = peerIssued;
     const savedConfig = {
         ...workstationConfig,
+        control_plane: controlPlaneEnabled ? {
+            ...(workstationConfig.control_plane || {}),
+            enabled: true,
+            ...(controlPlaneReceipt?.workbenchId ? { workbench_id: controlPlaneReceipt.workbenchId } : {}),
+            ...(process.env.BAHULAM_CONTROL_PLANE_URL ? { url: process.env.BAHULAM_CONTROL_PLANE_URL } : {}),
+        } : workstationConfig.control_plane,
         sandbox: {
             ...sandboxSettings,
             mode: opts.a2aOnly ? sandboxSettings.mode : sandboxMode,
@@ -257,7 +277,7 @@ export async function runWorkbenchInit(args = []) {
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false };
+    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
@@ -271,6 +291,7 @@ function parseArgs(args) {
         else if (a === '--skip-index') opts.skipIndex = true;
         else if (a === '--skip-agents') opts.skipAgents = true;
         else if (a === '--start-agents') opts.skipAgents = false;
+        else if (a === '--control-plane') opts.controlPlane = true;
         else if (a === '--force') opts.force = true;
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;

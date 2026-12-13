@@ -39,6 +39,21 @@
 .capability-card summary { margin-top: 6px; font-size: 12px; }
 .trace-panel > summary { padding: 12px 14px; font-weight: 600; }
 .trace-panel > .workspace { padding: 0 12px 12px; }
+.cp-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; padding:12px; }
+.cp-summary > div { min-width:0; border:1px solid var(--line); border-radius:8px; background:var(--bg); padding:10px 12px; }
+.cp-summary span,.cp-summary small { display:block; color:var(--mute); font-size:12px; }
+.cp-summary strong { display:block; margin-top:3px; overflow-wrap:anywhere; font-size:16px; font-variant-numeric:tabular-nums; }
+.cp-runtime-list { padding:12px; border-top:1px solid var(--line); }
+.cp-runtime-list h3 { margin:0 0 9px; font-size:14px; }
+.cp-runtime { background:var(--bg); }
+.path-cell,.route-cell { min-width:220px; max-width:520px; overflow-wrap:anywhere; font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+.subtle { display:block; color:var(--mute); font-size:11px; margin-top:3px; }
+.scope-control { display:flex; align-items:center; gap:8px; margin-top:12px; color:var(--mute); font-size:12px; }
+.scope-control select { min-width:min(370px,75vw); }
+.project-group + .project-group { border-top:1px solid var(--line); }
+.project-group-title { padding:12px 14px 8px; color:var(--green); font-size:13px; }
+.project-group-title code { display:block; margin-top:3px; color:var(--mute); font-size:11px; font-weight:400; overflow-wrap:anywhere; }
+@media(max-width:650px){.cp-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width: 500px) {
     .usage-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .usage-stats strong { font-size: 20px; }
