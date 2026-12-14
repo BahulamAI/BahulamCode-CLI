@@ -19,6 +19,7 @@ import { createInteractiveApp, attachBus, renderView, formatUsageMeter } from '.
 import { createStore, apply } from '../tui/lib/store.mjs';
 import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
+import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
 import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
@@ -266,11 +267,28 @@ export async function runWorkbenchSession() {
         onStatus(`${repoName}: delegating via orchestrator…`);
         let lastUsage = null;
         let lastToolCalls = 0;
+        let dispatchRef;
+        if (readWorkstationConfig().control_plane?.enabled === true) {
+            try {
+                const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
+                dispatchRef = await createManagedDispatch({
+                    agentId: orchestrator.id ?? 'orchestrator',
+                    instruction: task,
+                    workerId: worker.id,
+                });
+            } catch (error) {
+                const answer = `Control Plane dispatch failed: ${error.message}`;
+                onStatus(answer);
+                applyTurn(store, { task, answer, repoName, terminalReason: 'fail' });
+                return { ok: false, answer, repoName };
+            }
+        }
         const result = await RemoteTriggerTool.call({
             endpoint: orchestrator.agent_card_url,
             task,
             protocol: 'a2a',
             delegateTo: worker.id,
+            dispatchRef,
             onUsage: (usage) => { lastUsage = usage; },
             onToolCalls: (count) => { lastToolCalls = count; },
             onEvent: ({ marker, detail }) => {

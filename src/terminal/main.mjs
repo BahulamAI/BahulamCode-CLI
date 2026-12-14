@@ -280,7 +280,14 @@ async function main() {
       const target = delegateTo ? 'orchestrator' : agentId;
       const agent = readWorkbenchRegistry().find(entry => entry.id === target);
       if (!agent?.agent_card_url) throw new Error(`No Workbench agent registered with ID '${target}'.`);
-      const result = await RemoteTriggerTool.call({ endpoint: agent.agent_card_url, task: words.join(' '), protocol: 'a2a', delegateTo, operation });
+      const task = words.join(' ');
+      let dispatchRef;
+      const { readWorkstationConfig } = await import('../factory/workstation-config.mjs');
+      if (readWorkstationConfig().control_plane?.enabled === true) {
+        const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
+        dispatchRef = await createManagedDispatch({ agentId: target, instruction: task, workerId: delegateTo, operation });
+      }
+      const result = await RemoteTriggerTool.call({ endpoint: agent.agent_card_url, task, protocol: 'a2a', delegateTo, operation, dispatchRef });
       process.stdout.write(`${result}\n`);
       if (result.startsWith('A2A error:')) process.exitCode = 1;
       return;

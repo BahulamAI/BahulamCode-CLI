@@ -15,6 +15,7 @@
 
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
+import { createHash, randomUUID } from 'node:crypto';
 
 const EVENT_KIND = { started: 'task.accepted', completed: 'task.completed', failed: 'task.failed' };
 
@@ -148,7 +149,7 @@ export function createControlPlaneHttpAdapter() {
     };
 }
 
-/** Demo-only helper: create the dispatch record a real dispatcher would create before sending an A2A task. */
+/** Local/demo helper: create the initial dispatch before sending a managed A2A task. */
 export async function createDispatch({ runId, taskId, attemptId, agentId, instructionDigest, workerId, operation }) {
     return post('/v1/agent-runtime/dispatches', {
         run_id: runId,
@@ -159,4 +160,24 @@ export async function createDispatch({ runId, taskId, attemptId, agentId, instru
         worker_id: workerId ?? null,
         operation: operation ?? null,
     });
+}
+
+/** Create an authenticated Control Plane permit for a task entering the local orchestrator. */
+export async function createManagedDispatch({ agentId, instruction, workerId, operation }) {
+    if (typeof agentId !== 'string' || !agentId || typeof instruction !== 'string' || !instruction) {
+        throw new Error('Managed dispatch requires an agent ID and instruction.');
+    }
+    const receipt = await createDispatch({
+        runId: randomUUID(),
+        taskId: randomUUID(),
+        attemptId: randomUUID(),
+        agentId,
+        instructionDigest: createHash('sha256').update(instruction).digest('hex'),
+        workerId,
+        operation,
+    });
+    if (typeof receipt?.dispatch_ref !== 'string' || !receipt.dispatch_ref) {
+        throw new Error('Control Plane returned an invalid dispatch receipt.');
+    }
+    return receipt.dispatch_ref;
 }
