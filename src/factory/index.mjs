@@ -2,7 +2,7 @@ import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
-import { runSetup, findDeployDir } from './setup.mjs';
+import { runSetup, findDeployDir, orchestratorAgentPort } from './setup.mjs';
 import { verifyAndMergeCompose, resolveOpensandboxBuildContext, startWorkstation, OPENSANDBOX_BUILD_CONTEXT_ENV, OPENSANDBOX_HOST_PORT_ENV, opensandboxHostPort } from './compose.mjs';
 import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs';
 import { buildProjectIndex } from './indexer.mjs';
@@ -50,6 +50,8 @@ export async function runWorkbenchInit(args = []) {
     const cwd = path.resolve(opts.dir || process.cwd());
     const configPath = workstationConfigPath();
     const workstationConfig = readWorkstationConfig({ filePath: configPath });
+    const controlPlaneEnabled = !opts.local && (opts.controlPlane || workstationConfig.control_plane?.enabled !== false);
+    const workbenchMode = controlPlaneEnabled ? 'managed' : 'local';
     const sandboxSettings = { ...workstationConfig.sandbox };
     if (opts.sandboxMode) sandboxSettings.mode = opts.sandboxMode;
     if (opts.composeDir) sandboxSettings.compose_dir = path.resolve(opts.composeDir);
@@ -99,7 +101,7 @@ export async function runWorkbenchInit(args = []) {
     let peerIssued = null;
     let setupResult = null;
     if (!opts.skipSetup) {
-        const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun });
+        const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun, mode: workbenchMode });
         setupResult = r;
         if (!opts.dryRun) {
             const outcome = ensureWorkbenchPeerToken();
@@ -177,7 +179,6 @@ export async function runWorkbenchInit(args = []) {
         summary.steps['build-index'] = { ok: true, skipped: true };
     }
 
-    const controlPlaneEnabled = !opts.local && (opts.controlPlane || workstationConfig.control_plane?.enabled !== false);
     let controlPlaneReceipt = null;
     if (!opts.dryRun && controlPlaneEnabled) {
         const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
@@ -201,7 +202,7 @@ export async function runWorkbenchInit(args = []) {
         if (workerPort == null) throw new Error('Starting A2A agents requires the completed setup step.');
         const boot = await startGeneratedAgents({
             workerPort,
-            orchestratorPort: 8777,
+            orchestratorPort: orchestratorAgentPort(workbenchMode),
             orchestratorCwd: os.tmpdir(),
             workerCwd: cwd,
             extraArgs: ['--local', ...(controlPlaneEnabled ? ['--control-plane'] : [])],

@@ -58,7 +58,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     if (controlPlane && (!local || workflow || !['orchestrator', 'worker'].includes(agent))) {
         throw new Error('Managed A2A requires a local Workbench orchestrator or worker.');
     }
-    const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host) : null;
+    const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host, Boolean(controlPlane)) : null;
     const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane) });
     const managed = controlPlane
         ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id) })
@@ -384,14 +384,18 @@ function usageSnapshot(acc) {
     };
 }
 
-function findLocalAgent(agent, port, host) {
+function findLocalAgent(agent, port, host, managed = false) {
     const kind = agent === 'worker' ? 'repository' : 'orchestrator';
     const root = kind === 'repository' ? realpathSync(process.cwd()) : null;
     const cardUrl = buildAgentCard({ agent, host, port }).supportedInterfaces[0].url;
-    const registered = readWorkbenchRegistry().find(entry => entry.kind === kind
-        && (!root || entry.project_root === root) && new URL(entry.agent_card_url).origin === new URL(cardUrl).origin);
+    const mode = managed ? 'managed' : 'local';
+    const registered = readWorkbenchRegistry().find(entry => {
+        const route = entry.routes?.[mode] || entry.agent_card_url;
+        return entry.kind === kind && (!root || entry.project_root === root)
+            && new URL(route).origin === new URL(cardUrl).origin;
+    });
     if (!registered) throw new Error('Start the Workbench agent from its registered root on its assigned endpoint.');
-    return registered;
+    return { ...registered, agent_card_url: registered.routes?.[mode] || registered.agent_card_url };
 }
 
 /** Map an agent/workflow target to the A2A agent-card shape (v1.0). */

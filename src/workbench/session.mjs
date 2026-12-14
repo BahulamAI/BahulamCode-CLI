@@ -20,11 +20,11 @@ import { createStore, apply } from '../tui/lib/store.mjs';
 import { KIND } from '../tui/lib/events.mjs';
 import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
+import { orchestratorAgentPort } from '../factory/workbench-routes.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
 import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
 
-const ORCHESTRATOR_FALLBACK_CARD = 'http://127.0.0.1:8777/.well-known/agent-card.json';
 const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7', '8'];
 
 const nowIso = () => new Date().toISOString();
@@ -224,8 +224,9 @@ export async function runWorkbenchSession() {
 
     // ── 3. Resolve orchestrator + worker→repo mapping from the registry ──────
     const registry = readWorkbenchRegistry();
+    const mode = readWorkstationConfig().control_plane?.enabled === true ? 'managed' : 'local';
     const orchestrator = registry.find((r) => r.id === 'orchestrator' && r.agent_card_url)
-        ?? { agent_card_url: ORCHESTRATOR_FALLBACK_CARD };
+        ?? { agent_card_url: `http://127.0.0.1:${orchestratorAgentPort(mode)}/.well-known/agent-card.json` };
 
     const workersByHash = new Map();
     const workersByName = new Map();
