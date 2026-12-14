@@ -513,7 +513,7 @@ function renderControlPlane(payload) {
         summary.firstChild.append(node('span', 'Managed sync'), node('strong', 'Opt in to register this Workbench'));
         rootsTable.replaceChildren();
         const row = node('tr');
-        const cell = node('td', payload.message || 'Run bahulam workbench init --control-plane to sync this Workbench.', 'empty');
+        const cell = node('td', payload.message || 'Run bahulam workbench init --managed to sync this Workbench.', 'empty');
         cell.colSpan = 5; row.append(cell); rootsTable.append(row);
         runtimesList.replaceChildren(node('p', 'No Control Plane processes have been queried.', 'empty'));
         return;

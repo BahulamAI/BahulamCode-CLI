@@ -233,8 +233,10 @@ export async function startWorkbenchAgents(repos, {
         const card = await probe(target.url);
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
         if (card.ok && card.name === expectedName && card.local === true) {
-            if (requireManaged && !card.managed) {
-                throw new Error(`Workbench agent on ${target.url} is running without --control-plane; stop it and rerun Workbench discovery.`);
+            if ((card.managed === true) !== requireManaged) {
+                const runningMode = card.managed === true ? 'Managed' : 'Local';
+                const requestedMode = requireManaged ? 'Managed' : 'Local';
+                throw new Error(`Workbench agent on ${target.url} is running in ${runningMode} mode, but this Workbench uses ${requestedMode} mode; stop it and rerun Workbench discovery.`);
             }
             probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
             const repoTag = target.repo ? ` repo=${target.repo}` : '';

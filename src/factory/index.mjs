@@ -177,7 +177,7 @@ export async function runWorkbenchInit(args = []) {
         summary.steps['build-index'] = { ok: true, skipped: true };
     }
 
-    const controlPlaneEnabled = opts.controlPlane || workstationConfig.control_plane?.enabled === true;
+    const controlPlaneEnabled = !opts.local && (opts.controlPlane || workstationConfig.control_plane?.enabled !== false);
     let controlPlaneReceipt = null;
     if (!opts.dryRun && controlPlaneEnabled) {
         const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
@@ -244,12 +244,12 @@ export async function runWorkbenchInit(args = []) {
     summary.peerTokenIssued = peerIssued;
     const savedConfig = {
         ...workstationConfig,
-        control_plane: controlPlaneEnabled ? {
+        control_plane: {
             ...(workstationConfig.control_plane || {}),
-            enabled: true,
+            enabled: controlPlaneEnabled,
             ...(controlPlaneReceipt?.workbenchId ? { workbench_id: controlPlaneReceipt.workbenchId } : {}),
             ...(process.env.BAHULAM_CONTROL_PLANE_URL ? { url: process.env.BAHULAM_CONTROL_PLANE_URL } : {}),
-        } : workstationConfig.control_plane,
+        },
         sandbox: {
             ...sandboxSettings,
             mode: opts.a2aOnly ? sandboxSettings.mode : sandboxMode,
@@ -277,7 +277,7 @@ export async function runWorkbenchInit(args = []) {
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false };
+    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false, local: false };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
@@ -291,13 +291,15 @@ function parseArgs(args) {
         else if (a === '--skip-index') opts.skipIndex = true;
         else if (a === '--skip-agents') opts.skipAgents = true;
         else if (a === '--start-agents') opts.skipAgents = false;
-        else if (a === '--control-plane') opts.controlPlane = true;
+        else if (a === '--control-plane' || a === '--managed') opts.controlPlane = true;
+        else if (a === '--local') opts.local = true;
         else if (a === '--force') opts.force = true;
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;
         else if (a === 'init') { /* subcommand token */ }
         else throw new Error(`Unknown workbench init flag: ${a}`);
     }
+    if (opts.local && opts.controlPlane) throw new Error('Choose either --local or a Managed-mode flag; the modes cannot be combined.');
     return opts;
 }
 
