@@ -1,5 +1,5 @@
 import { createControlPlaneHttpAdapter } from './control-plane-client.mjs';
-import { loadAgentRegistry, defaultRegistryPath } from '../sandbox/registry.mjs';
+import { defaultRegistryPath, loadAgentRegistry, writeAgentRegistry } from '../sandbox/registry.mjs';
 import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath } from '../factory/workstation-config.mjs';
 import { probeAgentCard } from '../sandbox/agent-boot.mjs';
 import { activateWorkbenchRoutes } from '../factory/workbench-routes.mjs';
@@ -11,10 +11,10 @@ export async function syncConfiguredWorkbench({ enable = false, registryPath = d
     if (!enable && config.control_plane?.enabled !== true) return { skipped: true };
 
     const registry = activateWorkbenchRoutes(loadAgentRegistry(registryPath), 'managed');
-    writeAgentRegistry(registry, registryPath);
     const adapter = createControlPlaneHttpAdapter();
     const receipt = await adapter.syncWorkbenchRoots(registry);
     await resyncLiveRuntimes(adapter, registry);
+    writeAgentRegistry(registry, registryPath);
     const savedUrl = process.env.BAHULAM_CONTROL_PLANE_URL || config.control_plane?.url || null;
     writeWorkstationConfig({
         ...config,

@@ -26,7 +26,9 @@ test('workstation config persists flexible sandbox modes and path settings', () 
     assert.equal(saved.sandbox.mode, 'compose');
     const reloaded = readWorkstationConfig({ filePath: configPath, env: {} });
     assert.deepEqual(reloaded.sandbox, saved.sandbox);
-    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(configPath).mode & 0o777, 0o600);
+    }
 });
 
 test('environment overrides workstation sandbox settings for one run', () => {
