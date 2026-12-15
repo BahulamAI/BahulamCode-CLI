@@ -13,9 +13,9 @@ import { publishRecord, RECORDS } from './bus-bridge.mjs';
  *   extensions: access (present per row, AC-16), root_kind ∈ { repository,
  *               standalone, documentation } (AC-16), sandbox_id (AC-3:
  *               exactly ONE session sandbox per agent), project_root +
- *               project_hash (repository rows only), plus the status/health
- *               fields (host_pid, started_at, health_last_verified) the
- *               boot/status flows maintain.
+ *               project_hash (repository rows only), mode-specific `routes`
+ *               and the active `workbench_mode`, plus status/health fields
+ *               (host_pid, started_at, health_last_verified).
  *
  * The registry is NOT a durable system-of-record (Q3=A in-memory demo
  * semantics): rows are idempotent per repo, endpoint collisions are
@@ -143,9 +143,11 @@ export function emitRegistryRows(registry, selector = () => true) {
 /** Idempotent upsert with endpoint collision detection (registry semantics). */
 export function upsertRegistryRow(registry, incoming, { match = row => row.id === incoming.id } = {}) {
     const others = registry.agents.filter(row => !match(row));
-    const collision = others.find(row => row.agent_card_url === incoming.agent_card_url);
+    const incomingRoutes = new Set([incoming.agent_card_url, ...Object.values(incoming.routes || {})].filter(Boolean));
+    const collision = others.find(row => [row.agent_card_url, ...Object.values(row.routes || {})].some(url => incomingRoutes.has(url)));
     if (collision) {
-        throw new Error(`Repository A2A port collision: ${incoming.agent_card_url} is already assigned to ${collision.id}. Choose a different port or update that registry entry.`);
+        const endpoint = [collision.agent_card_url, ...Object.values(collision.routes || {})].find(url => incomingRoutes.has(url));
+        throw new Error(`Repository A2A route collision: ${endpoint} is already assigned to ${collision.id}. Choose a different port or update that registry entry.`);
     }
     registry.agents = [...others, normalizeRegistryRow(incoming)]
         .sort((a, b) => String(a.id).localeCompare(String(b.id)));

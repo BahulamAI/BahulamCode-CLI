@@ -35,11 +35,17 @@ function controlPlaneUrl() {
 
 async function request(method, path, body) {
     const { token } = new BahulamAuth().loadCredentials();
-    if (!token) throw new Error('Sign in with the local Bahulam CLI before using --control-plane.');
+    if (!token) throw new Error('Managed Workbench requires a Bahulam login. Run `bahulam login`, or initialize with `bahulam workbench init --local` to use Local mode.');
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
-    const response = await fetch(`${controlPlaneUrl()}${path}`, {
-        method, headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10_000),
-    });
+    const baseUrl = controlPlaneUrl();
+    let response;
+    try {
+        response = await fetch(`${baseUrl}${path}`, {
+            method, headers, body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10_000),
+        });
+    } catch (error) {
+        throw new Error(`Cannot reach the Workbench Control Plane at ${baseUrl}. Start it or run \`bahulam workbench init --local\` to use Local mode. ${error.message}`);
+    }
     if (!response.ok) throw new Error(`Control Plane ${path} returned HTTP ${response.status}.`);
     return response.json();
 }

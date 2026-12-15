@@ -143,7 +143,7 @@ export async function runWorkbenchDashboard(args = []) {
             } else if (requestUrl.pathname === '/api/control-plane/workbench') {
                 const config = readWorkstationConfig();
                 if (config.control_plane?.enabled !== true) {
-                    const data = { enabled: false, message: 'Run bahulam workbench init --control-plane to sync roots and register managed agents.' };
+                    const data = { enabled: false, message: 'Run bahulam workbench init --managed to sync roots and register managed agents.' };
                     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
                     return;
                 }

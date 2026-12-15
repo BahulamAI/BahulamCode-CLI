@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { projectHash } from '../core/paths.mjs';
-import { repoAgentPort } from '../factory/setup.mjs';
+import { repoAgentPort, orchestratorAgentPort } from '../factory/setup.mjs';
+import { readWorkstationConfig } from '../factory/workstation-config.mjs';
+import { workbenchCardUrl, withWorkbenchRoutes } from '../factory/workbench-routes.mjs';
 import { probeAgentCard } from './agent-boot.mjs';
 import {
     buildOrchestratorRow, buildRepositoryRow, loadAgentRegistry, writeAgentRegistry,
@@ -28,18 +30,40 @@ export function workbenchRepoAdd({
 }) {
     const projectRoot = resolvePath(root);
     const hash = projectHash(projectRoot);
-    const endpointPort = port ?? repoAgentPort(hash);
+    const mode = readWorkstationConfig().control_plane?.enabled === true ? 'managed' : 'local';
+    const registry = loadAgentRegistry(registryPath);
+    const previous = registry.agents.find(row => row.kind === 'repository' && row.project_hash === hash);
+    const routes = previous
+        ? { ...withWorkbenchRoutes(previous, mode, { host }).routes }
+        : {
+            local: workbenchCardUrl(host, repoAgentPort(hash, 'local')),
+            managed: workbenchCardUrl(host, repoAgentPort(hash, 'managed')),
+        };
+    if (port) routes[mode] = workbenchCardUrl(host, port);
+    if (routes.local === routes.managed) throw new Error('Local and Managed Workbench routes must use different ports.');
     const row = buildRepositoryRow({
         id: `repo-${hash}`,
         projectRoot,
         projectHash: hash,
-        endpoint: `http://${host}:${endpointPort}/.well-known/agent-card.json`,
+        endpoint: routes[mode],
         agentSlug: slug,
         rootKind,
         access,
         sandboxId: null,
+        extra: { routes, workbench_mode: mode },
     });
-    const registry = loadAgentRegistry(registryPath);
+    const hasOrchestrator = registry.agents.some(existing => ['orchestrator', 'workbench-orchestrator'].includes(existing.id));
+    if (hasOrchestrator) {
+        const orchestratorRoutes = {
+            local: workbenchCardUrl(host, orchestratorAgentPort('local')),
+            managed: workbenchCardUrl(host, orchestratorAgentPort('managed')),
+        };
+        upsertRegistryRow(registry, buildOrchestratorRow({
+            host,
+            port: orchestratorAgentPort(mode),
+            extra: { routes: orchestratorRoutes, workbench_mode: mode },
+        }), { match: existing => ['orchestrator', 'workbench-orchestrator'].includes(existing.id) });
+    }
     upsertRegistryRow(registry, row);
     writeAgentRegistry(registry, registryPath);
     emitRegistryRows(registry, r => r.id === row.id);
@@ -112,9 +136,20 @@ export async function workbenchStatus({ registryPath = defaultRegistryPath(), ti
 }
 
 /** Rebuild the single orchestrator row (used by setup; idempotent). */
-export function ensureOrchestratorRow({ registryPath = defaultRegistryPath(), host = '127.0.0.1', port = 8777 } = {}) {
+export function ensureOrchestratorRow({ registryPath = defaultRegistryPath(), host = '127.0.0.1', port = null } = {}) {
     const registry = loadAgentRegistry(registryPath);
+    const mode = readWorkstationConfig().control_plane?.enabled === true ? 'managed' : 'local';
     const had = registry.agents.some(row => [ORCHESTRATOR_ID, 'workbench-orchestrator'].includes(row.id));
-    upsertRegistryRow(registry, buildOrchestratorRow({ host, port }), { match: row => [ORCHESTRATOR_ID, 'workbench-orchestrator'].includes(row.id) });
+    const routes = {
+        local: workbenchCardUrl(host, orchestratorAgentPort('local')),
+        managed: workbenchCardUrl(host, orchestratorAgentPort('managed')),
+    };
+    const activePort = port ?? orchestratorAgentPort(mode);
+    routes[mode] = workbenchCardUrl(host, activePort);
+    upsertRegistryRow(registry, buildOrchestratorRow({
+        host,
+        port: activePort,
+        extra: { routes, workbench_mode: mode },
+    }), { match: row => [ORCHESTRATOR_ID, 'workbench-orchestrator'].includes(row.id) });
     return { had, registry };
 }

@@ -103,8 +103,10 @@ export async function startGeneratedAgents({
         const card = await probe(url);
         const cardMatches = card.ok && card.name === `Bahulam agent:${target.agent}`;
         const local = card.local === true;
-        if (card.ok && card.name === `Bahulam agent:${target.agent}` && local && requireManaged && !card.managed) {
-            throw new Error(`Workbench agent on ${host}:${target.port} is running without --control-plane. Stop it, then rerun workbench init.`);
+        if (card.ok && cardMatches && local && (card.managed === true) !== requireManaged) {
+            const runningMode = card.managed === true ? 'Managed' : 'Local';
+            const requestedMode = requireManaged ? 'Managed' : 'Local';
+            throw new Error(`Workbench agent on ${host}:${target.port} is running in ${runningMode} mode, but this setup uses ${requestedMode} mode. Stop the old agent, then rerun workbench init.`);
         }
         probes.push({
             ...target,

@@ -326,7 +326,7 @@ async function main() {
       return;
     }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--control-plane] [--dry-run]\n       bahulam workbench sync\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status [--control-plane] [--json]\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--local|--managed|--control-plane] [--dry-run]\n       bahulam workbench sync\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status [--control-plane] [--json]\n');
       process.exitCode = 2;
       return;
     }
@@ -495,7 +495,7 @@ async function main() {
     bahulam login                  Sign in via browser
     bahulam logout                 Sign out and clear credentials
     bahulam init                   Scaffold .bahulam config, memory, hooks, tasks
-    bahulam workbench init         One-shot local Workbench + agent config setup (PRD-122 rev 4)
+    bahulam workbench init         Set up Managed Workbench (default) + agent config; use --local for Local mode
     bahulam workbench sync         Sync registered roots with the configured Control Plane
     bahulam workbench send <id> <task>  Submit a task to a registered A2A agent
     bahulam workbench delegate <id> <task>  Route a task through the orchestrator to a registered worker
