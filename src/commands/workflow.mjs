@@ -419,7 +419,7 @@ async function handleGet(args) {
     if (template.description) process.stderr.write(`  ${DIM}${template.description}${RESET}\n`);
     process.stderr.write(`  Owner: ${template.owner_type || 'user'}\n`);
     process.stderr.write(`  Model: ${template.model || 'default'}\n`);
-    process.stderr.write(`  Max iterations: ${template.max_iterations || 20}\n`);
+    process.stderr.write(`  Max iterations: ${template.max_iterations || 'default'}\n`);
     process.stderr.write(`  Channel: ${template.channel || 'server'}\n`);
     if (template.tags?.length) process.stderr.write(`  Tags: ${template.tags.join(', ')}\n`);
     if (template.system_prompt) {

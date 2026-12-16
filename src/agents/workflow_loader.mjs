@@ -113,7 +113,7 @@ export function workflowToTemplatePayload(agent, sourcePath) {
         icon: metadata.icon || 'code',
         system_prompt: agentConfig.system_prompt || agent.prompt || '',
         model: agentConfig.model || agent.model || null,
-        max_iterations: agentConfig.max_iterations || agent.max_iterations || 20,
+        max_iterations: agentConfig.max_iterations || agent.max_iterations,
         tools_include: toolsInclude,
         tools_exclude: toolsExclude,
         params,
