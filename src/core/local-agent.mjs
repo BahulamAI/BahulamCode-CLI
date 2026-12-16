@@ -32,7 +32,6 @@ import {
 import { providerErrorMessage, gatewayFailure, completionFailure } from './provider-error.mjs';
 import { gatewayCacheUsage, normalizeUsage } from './usage-normalization.mjs';
 import { fetchWithRetry, RequestError, requestErrorData } from './request-retry.mjs';
-import { canonicalToolName } from '../terminal/agents.mjs';
 
 // Single source of truth for the agent-loop turn cap. Previously duplicated
 // as a hardcoded 50 in headless.mjs (x2) and repl.mjs, independently of this
@@ -1076,7 +1075,15 @@ export class LocalAgent {
 
     _buildToolDefs() {
         const core = this.toolAllowlist
-            ? TOOL_SCHEMAS.filter(t => this.toolAllowlist.has(canonicalToolName(t.name)))
+            // Filter by the schema's LITERAL name: built-in schema names are already
+            // canonical ('shell', 'read_file', 'read_files', 'search_code', …). Matching
+            // by canonicalToolName(t.name) would let an alias SOURCE name (read_files →
+            // read_file in TOOL_ALIASES) resurrect a DIFFERENT built-in schema of the same
+            // string — i.e. the distinct batch `read_files` tool would be offered to agents
+            // that only allow the singular `read_file`. The alias still governs invocation
+            // routing at execution time in the scoped executor; here we must not let it
+            // leak a non-allowed schema into the offer.
+            ? TOOL_SCHEMAS.filter(t => this.toolAllowlist.has(t.name))
             : TOOL_SCHEMAS;
         if (!this.extraToolSchemas.length) return core;
         // Dedupe extras against the core schemas AND against each other —
