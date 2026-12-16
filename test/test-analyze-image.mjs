@@ -72,7 +72,7 @@ await test('shipped catalog includes DeepSeek vision default', async () => {
 await test('analyze_image calls authenticated backend vision endpoint', async () => {
   const originalFetch = globalThis.fetch;
   const originalCwd = process.cwd();
-  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'TARANG_BACKEND_URL', 'BAHULAM_PRODUCT']);
+  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'BAHULAM_BACKEND_URL', 'BAHULAM_PRODUCT']);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bahulam-analyze-image-'));
   const file = path.join(tmp, 'one.png');
   const captured = {};
@@ -82,7 +82,7 @@ await test('analyze_image calls authenticated backend vision endpoint', async ()
     process.chdir(tmp);
     process.env.BAHULAM_HOME = path.join(tmp, 'home');
     process.env.B0_TOKEN = 'cli_test_token';
-    process.env.TARANG_BACKEND_URL = 'https://backend.example';
+    process.env.BAHULAM_BACKEND_URL = 'https://backend.example';
     process.env.BAHULAM_PRODUCT = 'bahulam';
     globalThis.fetch = async (url, options) => {
       captured.url = url;
@@ -127,7 +127,7 @@ await test('analyze_image calls authenticated backend vision endpoint', async ()
 await test('tool executor bridges analyze_image calls', async () => {
   const originalFetch = globalThis.fetch;
   const originalCwd = process.cwd();
-  const env = saveEnv(['BAHULAM_HOME', 'BAHULAM_SKIP_AUTO_REGISTER', 'B0_TOKEN', 'TARANG_BACKEND_URL']);
+  const env = saveEnv(['BAHULAM_HOME', 'BAHULAM_SKIP_AUTO_REGISTER', 'B0_TOKEN', 'BAHULAM_BACKEND_URL']);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bahulam-analyze-image-bridge-'));
   const file = path.join(tmp, 'one.png');
 
@@ -137,7 +137,7 @@ await test('tool executor bridges analyze_image calls', async () => {
     process.env.BAHULAM_HOME = path.join(tmp, 'home');
     process.env.BAHULAM_SKIP_AUTO_REGISTER = 'true';
     process.env.B0_TOKEN = 'cli_test_token';
-    process.env.TARANG_BACKEND_URL = 'https://backend.example';
+    process.env.BAHULAM_BACKEND_URL = 'https://backend.example';
     globalThis.fetch = async () => ({
       ok: true,
       status: 200,
@@ -166,7 +166,7 @@ await test('tool executor bridges analyze_image calls', async () => {
 await test('analyze_image recognizes extensionless JPEG bytes', async () => {
   const originalFetch = globalThis.fetch;
   const originalCwd = process.cwd();
-  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'TARANG_BACKEND_URL']);
+  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'BAHULAM_BACKEND_URL']);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bahulam-analyze-image-jpeg-'));
   const file = path.join(tmp, 'image-without-extension');
   const captured = {};
@@ -176,7 +176,7 @@ await test('analyze_image recognizes extensionless JPEG bytes', async () => {
     process.chdir(tmp);
     process.env.BAHULAM_HOME = path.join(tmp, 'home');
     process.env.B0_TOKEN = 'cli_test_token';
-    process.env.TARANG_BACKEND_URL = 'https://backend.example';
+    process.env.BAHULAM_BACKEND_URL = 'https://backend.example';
     globalThis.fetch = async (url, options) => {
       captured.body = JSON.parse(options.body);
       return {
@@ -207,7 +207,7 @@ await test('analyze_image recognizes extensionless JPEG bytes', async () => {
 await test('analyze_image failure says not to retry via read_attachment', async () => {
   const originalFetch = globalThis.fetch;
   const originalCwd = process.cwd();
-  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'TARANG_BACKEND_URL']);
+  const env = saveEnv(['BAHULAM_HOME', 'B0_TOKEN', 'BAHULAM_BACKEND_URL']);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bahulam-analyze-image-fail-'));
   const file = path.join(tmp, 'one.png');
 
@@ -216,7 +216,7 @@ await test('analyze_image failure says not to retry via read_attachment', async 
     process.chdir(tmp);
     process.env.BAHULAM_HOME = path.join(tmp, 'home');
     process.env.B0_TOKEN = 'cli_test_token';
-    process.env.TARANG_BACKEND_URL = 'https://backend.example';
+    process.env.BAHULAM_BACKEND_URL = 'https://backend.example';
     globalThis.fetch = async () => ({
       ok: false,
       status: 503,

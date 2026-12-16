@@ -11,21 +11,21 @@ schema, and writes both machine-readable + human-readable reports.
 ## Quick start
 
 ```bash
-# Local backend on port 8150 (whatever TARANG_ENV=local resolves to)
-TARANG_ENV=local node benchmark/model-comparison/run.mjs \
+# Local backend on port 8150 (whatever BAHULAM_ENV=local resolves to)
+BAHULAM_ENV=local node benchmark/model-comparison/run.mjs \
   --label "deepseek-layer3-2026-07-16" \
   --model deepseek/deepseek-v4-flash \
   --route platform
 
 # Different model, same set
-TARANG_ENV=local node benchmark/model-comparison/run.mjs \
+BAHULAM_ENV=local node benchmark/model-comparison/run.mjs \
   --label "glm52-primary-2026-07-16" \
   --model z-ai/glm-5.2 \
   --route platform \
   --tag "sub-agents=deepseek per PLATFORM_ROUTING; backend commit 6248e93"
 
 # Run without a model override (backend's env-configured default)
-TARANG_ENV=local node benchmark/model-comparison/run.mjs \
+BAHULAM_ENV=local node benchmark/model-comparison/run.mjs \
   --label "backend-default-2026-07-16"
 ```
 
@@ -105,13 +105,13 @@ Then fire against any model / framework combo:
 
 ```bash
 # DeepSeek Flash (baseline)
-TARANG_ENV=local node benchmark/model-comparison/run-persistent.mjs \
+BAHULAM_ENV=local node benchmark/model-comparison/run-persistent.mjs \
   --questions benchmark/model-comparison/questions-swe-hard10.json \
   --label "3.4.4-deepseek-2026-07-18" \
   --model deepseek/deepseek-v4-flash --route platform
 
 # GLM 5.2
-TARANG_ENV=local node benchmark/model-comparison/run-persistent.mjs \
+BAHULAM_ENV=local node benchmark/model-comparison/run-persistent.mjs \
   --questions benchmark/model-comparison/questions-swe-hard10.json \
   --label "3.4.4-glm52-2026-07-18" \
   --model z-ai/glm-5.2 --route platform

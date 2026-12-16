@@ -6,7 +6,7 @@ import * as path from 'node:path';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bahulam-local-service-'));
 const previousHome = process.env.BAHULAM_HOME;
-const previousBackendUrl = process.env.TARANG_BACKEND_URL;
+const previousBackendUrl = process.env.BAHULAM_BACKEND_URL;
 const previousLibreOfficePath = process.env.BAHULAM_LIBREOFFICE_PATH;
 process.env.BAHULAM_HOME = path.join(tmp, '.bahulam');
 process.env.BAHULAM_LIBREOFFICE_PATH = path.join(tmp, 'missing-soffice');
@@ -559,7 +559,7 @@ try {
     }));
 
     const mockBackend = await startMockBackend();
-    process.env.TARANG_BACKEND_URL = `http://127.0.0.1:${mockBackend.port}`;
+    process.env.BAHULAM_BACKEND_URL = `http://127.0.0.1:${mockBackend.port}`;
     try {
       const relayRes = await fetch(`http://127.0.0.1:${service.port}/api/agent/turn?token=${encodeURIComponent(token)}`, {
         method: 'POST',
@@ -605,8 +605,8 @@ try {
 } finally {
   if (previousHome === undefined) delete process.env.BAHULAM_HOME;
   else process.env.BAHULAM_HOME = previousHome;
-  if (previousBackendUrl === undefined) delete process.env.TARANG_BACKEND_URL;
-  else process.env.TARANG_BACKEND_URL = previousBackendUrl;
+  if (previousBackendUrl === undefined) delete process.env.BAHULAM_BACKEND_URL;
+  else process.env.BAHULAM_BACKEND_URL = previousBackendUrl;
   if (previousLibreOfficePath === undefined) delete process.env.BAHULAM_LIBREOFFICE_PATH;
   else process.env.BAHULAM_LIBREOFFICE_PATH = previousLibreOfficePath;
   fs.rmSync(tmp, { recursive: true, force: true });

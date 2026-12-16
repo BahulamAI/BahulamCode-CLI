@@ -79,9 +79,9 @@ $repo = 'C:\src\Bahulam-a2a'
 $sandboxRepo = 'C:\src\Bahulam-OpenSandbox'
 $entry = Join-Path $cli 'src\terminal\main.mjs'
 $env:BAHULAM_HOME = Join-Path $HOME '.bahulam'
-$env:TARANG_ENV = 'local'
-$env:TARANG_BACKEND_URL = 'http://127.0.0.1:18111'
-$env:TARANG_WEB_URL = 'http://localhost:3100'
+$env:BAHULAM_ENV = 'local'
+$env:BAHULAM_BACKEND_URL = 'http://127.0.0.1:18111'
+$env:BAHULAM_WEB_URL = 'http://localhost:3100'
 $gateway = 'http://127.0.0.1:18180/v1'
 $env:BAHULAM_GATEWAY_URL = $gateway
 ```

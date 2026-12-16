@@ -14,19 +14,19 @@
  *   - Human-readable comparison table on stdout
  *
  * Usage:
- *   TARANG_ENV=local node benchmark/model-comparison/run.mjs \
+ *   BAHULAM_ENV=local node benchmark/model-comparison/run.mjs \
  *     --label "deepseek-layer3" \
  *     --model deepseek/deepseek-v4-flash \
  *     --route platform
  *
- *   TARANG_ENV=local node benchmark/model-comparison/run.mjs \
+ *   BAHULAM_ENV=local node benchmark/model-comparison/run.mjs \
  *     --label "glm52-primary" \
  *     --model z-ai/glm-5.2 \
  *     --route platform \
  *     --tag "sub-agents=deepseek, backend=commit 6248e93"
  *
  * Env:
- *   TARANG_ENV                       — backend selector (local, treetop, production)
+ *   BAHULAM_ENV                       — backend selector (local, treetop, production)
  *   KEPLER_MAIN                      — path to CLI main.mjs (default derives from this file)
  *
  * Notes:
@@ -118,10 +118,10 @@ async function runTurn({ keplerMain, question, model, route, resume, timeoutS, v
 
         // Layer 3.7 requires backend session_id continuity across turns. Headless
         // starts fresh per invocation and doesn't read --resume state, so we
-        // pipe the session_id from turn 1 forward via TARANG_SESSION_ID env var
+        // pipe the session_id from turn 1 forward via BAHULAM_SESSION_ID env var
         // (stream-client.mjs constructor reads this).
         const childEnv = { ...process.env };
-        if (sessionId) childEnv.TARANG_SESSION_ID = sessionId;
+        if (sessionId) childEnv.BAHULAM_SESSION_ID = sessionId;
 
         const child = spawn('node', args, {
             env: childEnv,
@@ -273,7 +273,7 @@ async function main() {
         label: opts.label,
         started_at: new Date().toISOString(),
         env: {
-            TARANG_ENV: process.env.TARANG_ENV || null,
+            BAHULAM_ENV: process.env.BAHULAM_ENV || null,
             NODE_VERSION: process.version,
         },
         config: {
@@ -287,7 +287,7 @@ async function main() {
 
     process.stderr.write(`\n═══════════════════════════════════════════════════════\n`);
     process.stderr.write(`Model Comparison Harness — label="${opts.label}"\n`);
-    process.stderr.write(`  Backend env: ${process.env.TARANG_ENV || '(default)'}\n`);
+    process.stderr.write(`  Backend env: ${process.env.BAHULAM_ENV || '(default)'}\n`);
     process.stderr.write(`  Model:       ${opts.model || '(backend default)'}\n`);
     process.stderr.write(`  Route:       ${opts.route || '(unset)'}\n`);
     process.stderr.write(`  Questions:   ${questions.length} from ${opts.questions}\n`);
@@ -317,7 +317,7 @@ async function main() {
         });
         // Headless emits a session_info event with session_id on turn 1
         // (headless.mjs surfaces it). Capture once, forward on every later turn
-        // via TARANG_SESSION_ID so the backend attaches all turns to one session.
+        // via BAHULAM_SESSION_ID so the backend attaches all turns to one session.
         if (!sessionId) {
             const sessInfo = events.find(e => e?.type === 'session_info' && e.session_id);
             if (sessInfo?.session_id) {

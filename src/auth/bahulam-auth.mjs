@@ -200,7 +200,7 @@ export class BahulamAuth {
         const check = `${GREEN}\u2713${RESET}`;
         const cross = `${RED}\u2717${RESET}`;
 
-        const env = process.env.TARANG_ENV || process.env.NODE_ENV || 'production';
+        const env = process.env.BAHULAM_ENV || process.env.NODE_ENV || 'production';
 
         process.stderr.write(`\n${BOLD}Bahulam Code Configuration${RESET}\n`);
         process.stderr.write(`${'─'.repeat(50)}\n`);

@@ -981,7 +981,7 @@ session/resume correction as a separately live-tested recovery batch.
 
 ## Startup and performance correction (current review batch)
 
-`BAHULAM_TUI=rust TARANG_ENV=local node src/terminal/main.mjs` now starts
+`BAHULAM_TUI=rust BAHULAM_ENV=local node src/terminal/main.mjs` now starts
 Rust inline. `/tui fullscreen` explicitly selects the workspace; `/tui inline`
 returns to the compact Rust view. `/tui default` still returns to the original
 Node view. Without the Rust opt-in, startup remains Node. Explicit

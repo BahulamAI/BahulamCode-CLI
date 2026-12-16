@@ -189,7 +189,7 @@ else
     INSTRUCTION="Fix the bugs in calculator.py in this project. The add() function subtracts instead of adding, and multiply() adds instead of multiplying. After fixing, run the tests with: python -m pytest test_calculator.py -v"
 fi
 
-export TARANG_ENV=local
+export BAHULAM_ENV=local
 cd "$TEST_DIR"
 mkdir -p /tmp/cache-check
 TIMEOUT_CMD=$(command -v timeout || command -v gtimeout || echo "")

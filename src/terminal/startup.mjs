@@ -45,7 +45,7 @@ export function createSessionAuthSync({ auth, session, fetchProfile = fetchUserP
 }
 
 export async function fetchUserProfile(auth, {
-  timeoutMs = process.env.TARANG_ENV === 'local' ? 15000 : 2500,
+  timeoutMs = process.env.BAHULAM_ENV === 'local' ? 15000 : 2500,
   fetchImpl = globalThis.fetch,
 } = {}) {
   const creds = auth.loadCredentials();

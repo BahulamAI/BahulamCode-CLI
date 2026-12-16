@@ -46,8 +46,8 @@ _probe_bundled() {
 _run_headless() {
   local env_name="$1" url_override="${2:-}"
   local args=(--headless -p "$PROMPT")
-  local env_prefix=(TARANG_ENV="$env_name")
-  if [[ -n "$url_override" ]]; then env_prefix+=(TARANG_BACKEND_URL="$url_override"); fi
+  local env_prefix=(BAHULAM_ENV="$env_name")
+  if [[ -n "$url_override" ]]; then env_prefix+=(BAHULAM_BACKEND_URL="$url_override"); fi
 
   local output
   output=$(env "${env_prefix[@]}" $CLI_BIN "${args[@]}" 2>&1 | tail -50)
