@@ -57,7 +57,7 @@ await test('generate_image calls authenticated backend and writes file', async (
   const oldEnv = saveEnv([
     'BAHULAM_HOME',
     'B0_TOKEN',
-    'TARANG_BACKEND_URL',
+    'BAHULAM_BACKEND_URL',
     'BAHULAM_PRODUCT',
     'OPENROUTER_API_KEY',
     'OPENROUTER_BASE_URL',
@@ -72,7 +72,7 @@ await test('generate_image calls authenticated backend and writes file', async (
     process.chdir(tmp);
     process.env.BAHULAM_HOME = path.join(tmp, 'home');
     process.env.B0_TOKEN = 'cli_test_token';
-    process.env.TARANG_BACKEND_URL = 'https://backend.example';
+    process.env.BAHULAM_BACKEND_URL = 'https://backend.example';
     process.env.BAHULAM_PRODUCT = 'bahulam';
     delete process.env.OPENROUTER_API_KEY;
     delete process.env.OPENROUTER_BASE_URL;
@@ -132,7 +132,7 @@ await test('generate_image falls back to direct image endpoint with provider key
   const oldEnv = saveEnv([
     'BAHULAM_HOME',
     'B0_TOKEN',
-    'TARANG_BACKEND_URL',
+    'BAHULAM_BACKEND_URL',
     'OPENROUTER_API_KEY',
     'OPENROUTER_BASE_URL',
     'BAHULAM_IMAGE_GENERATION_MODEL',
@@ -187,7 +187,7 @@ await test('tool executor bridges generate_image calls', async () => {
     'BAHULAM_HOME',
     'BAHULAM_SKIP_AUTO_REGISTER',
     'B0_TOKEN',
-    'TARANG_BACKEND_URL',
+    'BAHULAM_BACKEND_URL',
     'OPENROUTER_API_KEY',
     'OPENROUTER_BASE_URL',
     'BAHULAM_IMAGE_GENERATION_MODEL',

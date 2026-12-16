@@ -49,7 +49,7 @@ export async function checkAuthAndBackend(auth, { timeoutMs } = {}) {
   // is fully operational. Report bundled state directly.
   const bundledMode =
     process.env.BAHULAM_RUNTIME_MODE === 'bundled' ||
-    process.env.TARANG_ENV === 'bundled';
+    process.env.BAHULAM_ENV === 'bundled';
   if (bundledMode) {
     return hasToken
       ? { status: 'ok', label: 'Bundled runtime · authenticated' }

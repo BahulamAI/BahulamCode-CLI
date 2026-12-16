@@ -52,7 +52,7 @@ try {
     env: { ...process.env, B0_TOKEN: '', KEPLER_TOKEN: '', BAHULAM_NO_PREFLIGHT: '1',
       BAHULAM_SKIP_UPGRADE_CHECK: 'true', BAHULAM_SKIP_AUTO_REGISTER: 'true',
       BAHULAM_AUTO_ATTACH: '0', BAHULAM_PLAIN: '1', BAHULAM_DISABLE_TELEMETRY: '1',
-      TARANG_ENV: 'local', TARANG_BACKEND_URL: 'http://127.0.0.1:' + server.address().port },
+      BAHULAM_ENV: 'local', BAHULAM_BACKEND_URL: 'http://127.0.0.1:' + server.address().port },
   });
   watchdog = setTimeout(() => child.kill(), 20000);
   watchdog.unref();

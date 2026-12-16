@@ -137,7 +137,7 @@ try {
           BAHULAM_MODEL_CATALOG_OFFLINE: '1', BAHULAM_SKIP_UPGRADE_CHECK: 'true', BAHULAM_SKIP_AUTO_REGISTER: 'true',
           BAHULAM_AUTO_ATTACH: '0', BAHULAM_DISABLE_TELEMETRY: '1', BAHULAM_PLAIN: '0',
           BAHULAM_FIXED_INPUT: '1', NO_COLOR: '1', TERM: 'xterm-256color',
-          TARANG_BACKEND_URL: 'http://127.0.0.1:' + server.address().port },
+          BAHULAM_BACKEND_URL: 'http://127.0.0.1:' + server.address().port },
       });
       for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { output += String(chunk); });
       await until(() => view === 'node' ? output.includes('You ›') : output.includes('Ask') && output.includes('Bahulam'), 'startup');

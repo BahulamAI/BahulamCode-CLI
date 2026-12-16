@@ -16,28 +16,28 @@ async function withEnv(env, fn) {
 }
 
 // Legacy 'treetop' env now falls back to production (dev URL removed for open-source)
-await withEnv({ TARANG_ENV: 'treetop' }, async () => {
+await withEnv({ BAHULAM_ENV: 'treetop' }, async () => {
   const { resolveBackendUrl, resolveWebUrl } = await loadResolver();
   assert.equal(resolveBackendUrl(), 'https://api.bahulam.ai');
   assert.equal(resolveWebUrl(), 'https://bahulam.ai');
 });
 
-await withEnv({ TARANG_ENV: 'development' }, async () => {
+await withEnv({ BAHULAM_ENV: 'development' }, async () => {
   const { resolveBackendUrl, resolveWebUrl } = await loadResolver();
   assert.equal(resolveBackendUrl(), 'https://api.bahulam.ai');
   assert.equal(resolveWebUrl(), 'https://bahulam.ai');
 });
 
-await withEnv({ TARANG_ENV: 'production' }, async () => {
+await withEnv({ BAHULAM_ENV: 'production' }, async () => {
   const { resolveBackendUrl, resolveWebUrl } = await loadResolver();
   assert.equal(resolveBackendUrl(), 'https://api.bahulam.ai');
   assert.equal(resolveWebUrl(), 'https://bahulam.ai');
 });
 
 await withEnv({
-  TARANG_ENV: 'development',
-  TARANG_BACKEND_URL: 'https://example.test/backend/',
-  TARANG_WEB_URL: 'https://example.test/web/',
+  BAHULAM_ENV: 'development',
+  BAHULAM_BACKEND_URL: 'https://example.test/backend/',
+  BAHULAM_WEB_URL: 'https://example.test/web/',
 }, async () => {
   const { resolveBackendUrl, resolveWebUrl } = await loadResolver();
   assert.equal(resolveBackendUrl(), 'https://example.test/backend');

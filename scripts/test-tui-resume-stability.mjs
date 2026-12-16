@@ -91,7 +91,7 @@ finally:
 try {
   const result = spawnSync('python3', ['-c', python, sid, process.execPath, path.join(root, 'src/terminal/main.mjs'), '--resume', sid], {
     cwd: project, encoding: 'utf8', timeout: 60000, maxBuffer: 1024 * 1024,
-    env: { ...process.env, BAHULAM_HOME: home, BAHULAM_TUI: 'rust', BAHULAM_TUI_MODE: 'inline', TARANG_ENV: 'local',
+    env: { ...process.env, BAHULAM_HOME: home, BAHULAM_TUI: 'rust', BAHULAM_TUI_MODE: 'inline', BAHULAM_ENV: 'local',
       BAHULAM_TUI_BINARY: path.join(root, 'rust/target/debug/bahulam-tui'), BAHULAM_TUI_MOUSE: '0',
       BAHULAM_AUTO_ATTACH: '0', BAHULAM_NO_PREFLIGHT: '1', BAHULAM_SKIP_AUTO_REGISTER: 'true',
       BAHULAM_MODEL_CATALOG_OFFLINE: '1', BAHULAM_SKIP_UPGRADE_CHECK: 'true', BAHULAM_DISABLE_TELEMETRY: '1' },

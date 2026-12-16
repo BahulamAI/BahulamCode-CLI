@@ -1627,7 +1627,7 @@ function printBanner(auth) {
   printBrandedBanner(VERSION);
 
   const creds = auth.loadCredentials();
-  const env = process.env.TARANG_ENV || 'production';
+  const env = process.env.BAHULAM_ENV || 'production';
 
   process.stderr.write(wrapCode(env + (creds.token ? ' · credentials saved; connection checked in background' : ' · not authenticated'), paint.text.muted, { indent: '  ' }) + '\n\n');
   if (!creds.token) {
@@ -4100,7 +4100,7 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
       }
 
       const creds = ctx.auth.loadCredentials();
-      const env = process.env.TARANG_ENV || 'production';
+      const env = process.env.BAHULAM_ENV || 'production';
       process.stderr.write(`\n  ${c.bold('Session')}\n`);
       process.stderr.write(`  ${c.dim('─'.repeat(44))}\n`);
       process.stderr.write(`  ${c.dim('ID')}           ${session.id || c.dim('(not assigned yet)')}\n`);

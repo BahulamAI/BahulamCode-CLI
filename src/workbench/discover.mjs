@@ -160,7 +160,7 @@ export async function ensureRepoWorkstationInit(root, { quiet = false } = {}) {
     // starting its worker. It must not require a separate OpenSandbox Compose
     // profile for every discovered repo; sandbox setup remains an explicit
     // workstation-init choice.
-    if (process.env.TARANG_ENV === 'local') {
+    if (process.env.BAHULAM_ENV === 'local') {
         try {
             await runWorkbenchInit(['--dir', root, '--a2a-only', '--skip-agents', '--skip-health', '--skip-index']);
             if (!quiet) process.stderr.write(`[workbench] agent_config_init ok repo=${path.basename(root)}\n`);

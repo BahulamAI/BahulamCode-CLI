@@ -177,9 +177,9 @@ export class BahulamStreamClient {
         this.reconnectMaxElapsedMs = reconnectMaxElapsedMs
             ?? Number(process.env.BAHULAM_RECONNECT_MAX_ELAPSED_MS || 300_000);
         // Set by backend on first turn, reused on subsequent turns. Headless mode
-        // (which starts fresh per invocation) can pre-seed via TARANG_SESSION_ID
+        // (which starts fresh per invocation) can pre-seed via BAHULAM_SESSION_ID
         // so multi-turn benchmarks share one backend session across `node` runs.
-        this.sessionId = process.env.TARANG_SESSION_ID || null;
+        this.sessionId = process.env.BAHULAM_SESSION_ID || null;
         this._cancelled = false;
         this._paused = false;
         this._pauseWaiters = new Set();
@@ -198,8 +198,8 @@ export class BahulamStreamClient {
         this.mode = mode
             || (process.env.BAHULAM_RUNTIME_MODE === 'remote' ? 'remote' : null)
             || (process.env.BAHULAM_RUNTIME_MODE === 'bundled' ? 'bundled' : null)
-            || (process.env.TARANG_ENV === 'remote' ? 'remote' : null)
-            || (process.env.TARANG_ENV === 'bundled' ? 'bundled' : null)
+            || (process.env.BAHULAM_ENV === 'remote' ? 'remote' : null)
+            || (process.env.BAHULAM_ENV === 'bundled' ? 'bundled' : null)
             || 'remote';
         this.pluginRegistry = pluginRegistry || null;
         this.keyFromEnv = keyFromEnv;

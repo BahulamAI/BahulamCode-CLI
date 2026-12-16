@@ -62,7 +62,7 @@ finally:
             const result = spawnSync('python3', ['-c', script, root, process.execPath, path.join(root, 'src/terminal/main.mjs')], {
                 cwd: dir, encoding: 'utf8', timeout: 35000, maxBuffer: 2 * 1024 * 1024,
                 env: { ...process.env, HOME: dir, USERPROFILE: dir, BAHULAM_HOME: home, B0_TOKEN: '', KEPLER_TOKEN: '',
-                    BAHULAM_TUI: view === 'node' ? 'node' : 'rust', BAHULAM_TUI_MODE: view, TARANG_ENV: 'local', BAHULAM_TUI_MOUSE: '0',
+                    BAHULAM_TUI: view === 'node' ? 'node' : 'rust', BAHULAM_TUI_MODE: view, BAHULAM_ENV: 'local', BAHULAM_TUI_MOUSE: '0',
                     BAHULAM_TUI_BINARY: path.join(root, 'rust/target/debug/bahulam-tui'), BAHULAM_THEME: 'dark', FORCE_COLOR: '3', NO_COLOR: '',
                     BAHULAM_AUTO_ATTACH: '0', BAHULAM_NO_PREFLIGHT: '1', BAHULAM_SKIP_AUTO_REGISTER: 'true', BAHULAM_MODEL_CATALOG_OFFLINE: '1',
                     BAHULAM_SKIP_UPGRADE_CHECK: 'true', BAHULAM_DISABLE_TELEMETRY: '1' },
