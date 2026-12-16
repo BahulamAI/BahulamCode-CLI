@@ -194,6 +194,9 @@ export async function workbenchStatusVerb(argv, io = { out: process.stdout, err:
         io.out.write(`  worker: ${root.agent_id}\n`);
         io.out.write(`  route: ${runtime?.agent_card_url ?? 'not registered'}\n`);
         io.out.write(`  runtime: ${runtime ? `${runtime.status} · ${runtime.observed_at} · process ${runtime.process_instance_id}` : 'not registered'}\n`);
+        if (!runtime) {
+            io.out.write(`  hint: run \`bahulam workbench sync\` then restart the agent with \`--control-plane\`\n`);
+        }
       }
       for (const runtime of inventory.runtimes ?? []) {
         if (runtime.role === 'orchestrator' || !(inventory.roots ?? []).some(root => root.agent_id === runtime.agent_id)) {

@@ -22,7 +22,7 @@ import {
     workbenchRepoAdd, workbenchRepoList,
 } from '../sandbox/workbench-commands.mjs';
 import {
-    spawnServeProcess, probeAgentCard, agentCardUrl,
+    spawnServeProcess, probeAgentCard, agentCardUrl, terminateAgentOnPort,
 } from '../sandbox/agent-boot.mjs';
 import { defaultRegistryPath, loadAgentRegistry } from '../sandbox/registry.mjs';
 import { EventBus } from '../events/index.mjs';
@@ -234,7 +234,10 @@ export async function startWorkbenchAgents(repos, {
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
         if (card.ok && card.name === expectedName && card.local === true) {
             if (requireManaged && !card.managed) {
-                throw new Error(`Workbench agent on ${target.url} is running without --control-plane; stop it and rerun Workbench discovery.`);
+                await terminateAgentOnPort(target.port, host);
+                process.stderr.write(`[workbench] agent_replaced ✓ slug=${target.slug} port=${target.port} (replaced stale non-managed agent)\n`);
+                spawnTargets.push(target);
+                continue;
             }
             probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
             const repoTag = target.repo ? ` repo=${target.repo}` : '';
