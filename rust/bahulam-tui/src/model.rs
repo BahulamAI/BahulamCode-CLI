@@ -1058,8 +1058,12 @@ impl Model {
                 event.data.get("allow_free_text").and_then(Value::as_bool) == Some(true);
             let mask_free_text =
                 event.data.get("mask_free_text").and_then(Value::as_bool) == Some(true);
-            let free_text_label = event.data.get("free_text_label").and_then(Value::as_str)
-                .map(safe_text).unwrap_or_else(|| "Other — type your own answer".into());
+            let free_text_label = event
+                .data
+                .get("free_text_label")
+                .and_then(Value::as_str)
+                .map(safe_text)
+                .unwrap_or_else(|| "Other — type your own answer".into());
             if allow_free_text {
                 options.push(InteractionOption {
                     label: free_text_label.clone(),
