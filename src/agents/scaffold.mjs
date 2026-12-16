@@ -169,7 +169,6 @@ export function createAgentFile({
     `  description: ${description || `${name} project agent`}`,
     'agent:',
     '  max_tokens: 4096',
-    '  max_iterations: 10',
     ...(model ? [`  model: ${model}`] : []),
     '  system_prompt: |',
     indentedPrompt,

@@ -119,6 +119,9 @@ const TOOL_ALIASES = new Map([
   ['write', 'write_file'],
   ['edit', 'edit_file'],
   ['grep', 'search_code'],
+  ['search', 'search_code'],
+  ['ls', 'list_files'],
+  ['list', 'list_files'],
 ]);
 
 export function canonicalToolName(value) {
