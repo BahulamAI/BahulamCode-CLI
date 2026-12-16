@@ -35,7 +35,7 @@ export function agentToSpec(agent) {
     agent: {
       ...(agent.model ? { model: agent.model } : {}),
       ...(agent.maxTokens ? { max_tokens: agent.maxTokens } : { max_tokens: 4096 }),
-      max_iterations: agent.max_iterations || agent.maxTurns || 10,
+      max_iterations: agent.max_iterations || agent.maxTurns,
       system_prompt: agent.prompt || agent.system_prompt || '',
     },
     tools: Array.isArray(agent.tools) ? agent.tools : [],
@@ -53,7 +53,7 @@ export function agentToSpec(agent) {
     domains: Array.isArray(agent.domains) ? agent.domains : [],
     system_prompt: agent.prompt || agent.system_prompt || '',
     config,
-    max_iterations: agent.max_iterations || agent.maxTurns || 10,
+    max_iterations: agent.max_iterations || agent.maxTurns,
     can_delegate: agent.can_delegate ?? false,
     can_be_delegated_to: agent.can_be_delegated_to ?? true,
     source: 'cli',
