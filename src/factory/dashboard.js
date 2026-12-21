@@ -503,6 +503,7 @@ function renderControlPlane(payload) {
     const summary = element('control-plane-summary');
     const rootsTable = element('control-plane-roots');
     const runtimesList = element('control-plane-runtimes');
+    text('workbench-mode', payload.enabled ? 'Managed Workbench' : 'Local Workbench');
     error.hidden = !payload.error;
     error.textContent = payload.error || '';
     if (!payload.enabled) {
@@ -513,20 +514,19 @@ function renderControlPlane(payload) {
         summary.firstChild.append(node('span', 'Managed sync'), node('strong', 'Opt in to register this Workbench'));
         rootsTable.replaceChildren();
         const row = node('tr');
-        const cell = node('td', payload.message || 'Run bahulam workbench init --control-plane to sync this Workbench.', 'empty');
+        const cell = node('td', payload.message || 'Run bahulam workbench init --managed to sync this Workbench.', 'empty');
         cell.colSpan = 5; row.append(cell); rootsTable.append(row);
         runtimesList.replaceChildren(node('p', 'No Control Plane processes have been queried.', 'empty'));
         return;
     }
+    status.textContent = payload.error ? 'Unavailable' : 'Connected';
+    status.dataset.tone = payload.error ? 'error' : '';
     const inventory = payload.inventory;
     if (!inventory) return;
     const previousScope = selectedProjectId;
     controlPlaneInventory = inventory;
     updateProjectScopeOptions();
     if (previousScope !== selectedProjectId) render();
-    status.textContent = payload.error ? 'Unavailable' : 'Connected';
-    status.dataset.tone = payload.error ? 'error' : '';
-    if (payload.error) return;
     element('control-plane-refresh-time').textContent = `Updated ${localTime(inventory.observed_at)}`;
     const allRoots = inventory.roots || [];
     const runtimes = inventory.runtimes || [];

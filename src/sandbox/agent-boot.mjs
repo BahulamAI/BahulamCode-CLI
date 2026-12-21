@@ -143,6 +143,11 @@ export async function startGeneratedAgents({
             probes.push({ ...target, httpStatus: null, ok: false, error: null });
             continue;
         }
+        if (card.ok && cardMatches && local && (card.managed === true) !== requireManaged) {
+            const runningMode = card.managed === true ? 'Managed' : 'Local';
+            const requestedMode = requireManaged ? 'Managed' : 'Local';
+            throw new Error(`Workbench agent on ${host}:${target.port} is running in ${runningMode} mode, but this setup uses ${requestedMode} mode. Stop the old agent, then rerun workbench init.`);
+        }
         probes.push({
             ...target,
             httpStatus: card.httpStatus,

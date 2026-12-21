@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { workbenchRepoVerb } from './workbench-dispatch.mjs';
+import { defaultWorkstationConfig, writeWorkstationConfig } from '../../factory/workstation-config.mjs';
 
 // AC-16 (CODE-repo-dispatch regression): the cli-loop verb dispatch must pass
 // the RAW argv array into handleWorkbenchRepoCommand(argv, io). Passing the
@@ -25,6 +26,7 @@ function captureIo() {
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-dispatch-'));
   process.env.BAHULAM_HOME = tmpHome;
+  writeWorkstationConfig({ ...defaultWorkstationConfig(), control_plane: { enabled: false } });
 });
 
 afterEach(() => {

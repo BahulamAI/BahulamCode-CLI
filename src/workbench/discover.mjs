@@ -17,14 +17,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { createServer } from 'node:net';
 import { projectHash } from '../core/paths.mjs';
-import { repoAgentPort } from '../factory/setup.mjs';
+import { repoAgentPort, orchestratorAgentPort } from '../factory/setup.mjs';
 import {
     workbenchRepoAdd, workbenchRepoList,
 } from '../sandbox/workbench-commands.mjs';
 import {
     spawnServeProcess, probeAgentCard, agentCardUrl, terminateAgentOnPort,
 } from '../sandbox/agent-boot.mjs';
-import { defaultRegistryPath, loadAgentRegistry } from '../sandbox/registry.mjs';
+import { defaultRegistryPath, loadAgentRegistry, writeAgentRegistry } from '../sandbox/registry.mjs';
+import { activateWorkbenchRoutes } from '../factory/workbench-routes.mjs';
 import { EventBus } from '../events/index.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { createInteractiveApp, attachBus, createStore } from '../tui/index.mjs';
@@ -95,6 +96,7 @@ export function registerDiscoveredRepos(repos, {
     registryPath = defaultRegistryPath(),
     host = '127.0.0.1',
     bus = null,
+    mode = 'local',
 } = {}) {
     const existing = loadAgentRegistry(registryPath);
     const existingHashes = new Set(
@@ -113,10 +115,10 @@ export function registerDiscoveredRepos(repos, {
             rootKind: 'repository',
             access: 'read-write',
             slug: 'worker',
-            port: repoAgentPort(repo.hash),
+            port: repoAgentPort(repo.hash, mode),
         });
         results.push({ row, isNew });
-        const port = repoAgentPort(repo.hash);
+        const port = repoAgentPort(repo.hash, mode);
         emitBus(bus, 'W_agent_registered', { agent_slug: 'worker', port, repo: repo.name, hash: repo.hash });
         if (isNew) {
             process.stderr.write(`[workbench] agent_registered slug=worker port=${port} repo=${repo.name} hash=${repo.hash}\n`);
@@ -208,7 +210,7 @@ export async function ensureRepoWorkstationInit(root, { quiet = false } = {}) {
  * @returns {Promise<{orchestrator: object, workers: Array, allHealthy: boolean, pids: number[]}>}
  */
 export async function startWorkbenchAgents(repos, {
-    orchestratorPort = 8777,
+    orchestratorPort = null,
     host = '127.0.0.1',
     extraArgs = ['--local'],
     env = process.env,
@@ -216,12 +218,14 @@ export async function startWorkbenchAgents(repos, {
     bus = null,
     probe = probeAgentCard,
 } = {}) {
+    const mode = extraArgs.includes('--control-plane') ? 'managed' : 'local';
+    orchestratorPort ??= orchestratorAgentPort(mode);
     const spawnCwd = os.tmpdir(); // avoid slow plugin scan from large cwd
     const pids = [];
     const allTargets = [
         { slug: 'orchestrator', port: orchestratorPort, url: agentCardUrl({ host, port: orchestratorPort }) },
         ...repos.map(repo => {
-            const port = repoAgentPort(repo.hash);
+            const port = repoAgentPort(repo.hash, mode);
             return { slug: 'worker', port, url: agentCardUrl({ host, port }), repo: repo.name, repoRow: repo };
         }),
     ];
@@ -238,6 +242,11 @@ export async function startWorkbenchAgents(repos, {
                 process.stderr.write(`[workbench] agent_replaced ✓ slug=${target.slug} port=${target.port} (replaced stale non-managed agent)\n`);
                 spawnTargets.push(target);
                 continue;
+            }
+            if ((card.managed === true) !== requireManaged) {
+                const runningMode = card.managed === true ? 'Managed' : 'Local';
+                const requestedMode = requireManaged ? 'Managed' : 'Local';
+                throw new Error(`Workbench agent on ${target.url} is running in ${runningMode} mode, but this Workbench uses ${requestedMode} mode; stop it and rerun Workbench discovery.`);
             }
             probes.set(target.port, { ...target, ok: true, httpStatus: card.httpStatus, reused: true });
             const repoTag = target.repo ? ` repo=${target.repo}` : '';
@@ -368,6 +377,9 @@ export async function teardownWorkbenchAgents(agents, { gracefulMs = 1500 } = {}
  */
 export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     const log = quiet ? () => {} : (msg) => process.stderr.write(msg);
+    const workstationConfig = readWorkstationConfig();
+    const managed = workstationConfig.control_plane?.enabled === true;
+    const mode = managed ? 'managed' : 'local';
 
     log(`[workbench] discovery starting from ${cwd}\n`);
 
@@ -375,7 +387,7 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     const repos = discoverRepos(cwd);
     if (repos.length === 0) {
         log(`[workbench] No git repositories found at or one level below ${cwd}\n`);
-        emitBus(bus, 'W_discovery_complete', { repos_found: 0, agents_started: 0, orchestrator_port: 8777, all_healthy: false });
+        emitBus(bus, 'W_discovery_complete', { repos_found: 0, agents_started: 0, orchestrator_port: orchestratorAgentPort(mode), all_healthy: false });
         return { repos, agents: null, allHealthy: false };
     }
     for (const repo of repos) {
@@ -384,7 +396,7 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     }
 
     // Step 2: register (idempotent)
-    const registrations = registerDiscoveredRepos(repos, { bus });
+    const registrations = registerDiscoveredRepos(repos, { bus, mode });
     const newCount = registrations.filter((r) => r.isNew).length;
     log(`[workbench] registration_complete total=${registrations.length} new=${newCount}\n`);
 
@@ -399,8 +411,8 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     // Step 3: publish the configured roots before managed processes register.
     let agents;
     try {
-        const workstationConfig = readWorkstationConfig();
-        const managed = workstationConfig.control_plane?.enabled === true;
+        const registry = activateWorkbenchRoutes(loadAgentRegistry(), mode);
+        writeAgentRegistry(registry);
         if (managed) {
             const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
             await syncConfiguredWorkbench();
@@ -412,7 +424,7 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
         });
     } catch (error) {
         log(`[workbench] ✗ Agent startup failed: ${error.message}\n`);
-        emitBus(bus, 'W_discovery_complete', { repos_found: repos.length, agents_started: 0, orchestrator_port: 8777, all_healthy: false });
+        emitBus(bus, 'W_discovery_complete', { repos_found: repos.length, agents_started: 0, orchestrator_port: orchestratorAgentPort(mode), all_healthy: false });
         return { repos, agents: null, allHealthy: false, error };
     }
 
@@ -420,7 +432,7 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
         repos_found: repos.length,
         agents_started: agents.pids.length,
         agents_healthy: agents.healthyCount,
-        orchestrator_port: agents.orchestrator?.port ?? 8777,
+        orchestrator_port: agents.orchestrator?.port ?? orchestratorAgentPort(mode),
         all_healthy: agents.allHealthy,
     });
     log(`[workbench] discovery_complete repos_found=${repos.length} agents_started=${agents.pids.length} agents_healthy=${agents.healthyCount} all_healthy=${agents.allHealthy}\n`);

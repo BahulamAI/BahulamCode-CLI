@@ -9,6 +9,10 @@ export function defaultWorkstationConfig({ env = process.env } = {}) {
     const port = Number.parseInt(String(env.BAHULAM_OPENSANDBOX_PORT ?? '8090'), 10);
     return {
         schema: WORKSTATION_CONFIG_SCHEMA,
+        control_plane: {
+            enabled: true,
+            url: env.BAHULAM_CONTROL_PLANE_URL || 'http://127.0.0.1:8165',
+        },
         sandbox: {
             mode: 'auto',
             host: '127.0.0.1',
@@ -37,10 +41,12 @@ export function readWorkstationConfig({ filePath = workstationConfigPath(), env 
         }
     }
     const sandbox = { ...defaults.sandbox, ...(saved.sandbox || {}) };
+    const controlPlane = { ...defaults.control_plane, ...(saved.control_plane || {}) };
+    if (env.BAHULAM_CONTROL_PLANE_URL) controlPlane.url = env.BAHULAM_CONTROL_PLANE_URL;
     if (env.BAHULAM_OPENSANDBOX_PORT) sandbox.port = defaults.sandbox.port;
     if (env.BAHULAM_OPENSANDBOX_BUILD_CONTEXT) sandbox.build_context = env.BAHULAM_OPENSANDBOX_BUILD_CONTEXT;
     validateSandboxSettings(sandbox, filePath);
-    return { ...saved, schema: WORKSTATION_CONFIG_SCHEMA, sandbox };
+    return { ...saved, schema: WORKSTATION_CONFIG_SCHEMA, control_plane: controlPlane, sandbox };
 }
 
 export function writeWorkstationConfig(config, { filePath = workstationConfigPath(), dryRun = false } = {}) {
