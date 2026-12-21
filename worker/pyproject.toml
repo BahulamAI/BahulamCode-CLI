@@ -1,0 +1,12 @@
+[project]
+name = "bahulam-knowledge-code-worker"
+version = "0.1.0"
+requires-python = "==3.12.16"
+dependencies = [
+    "tokenizers==0.21.4",
+    "huggingface-hub==0.34.4",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]

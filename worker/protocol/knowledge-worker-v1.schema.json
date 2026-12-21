@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Knowledge Engine Code worker control frame",
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine", "schema", "projectHash", "revision"],
+      "properties": {
+        "engine": { "const": "v2" },
+        "schema": { "const": 1 },
+        "projectHash": { "type": "string", "pattern": "^[a-f0-9]{16}$" },
+        "revision": { "type": "string", "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$" }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["version", "id", "operation", "identity"],
+      "properties": {
+        "version": { "const": "1.0" },
+        "id": { "type": "string", "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
+        "operation": { "enum": ["hello", "inspect", "shutdown"] },
+        "identity": { "$ref": "#/$defs/identity" }
+      }
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/frame", "unevaluatedProperties": false },
+    {
+      "$ref": "#/$defs/frame",
+      "required": ["result"],
+      "unevaluatedProperties": false,
+      "properties": { "result": { "type": "object" } },
+      "if": { "properties": { "operation": { "const": "hello" } } },
+      "then": {
+        "properties": {
+          "result": {
+            "additionalProperties": false,
+            "required": ["build", "capabilities"],
+            "properties": {
+              "build": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "capabilities": { "const": ["inspect"] }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": { "result": { "const": { "status": "ok" } } }
+      }
+    }
+  ]
+}

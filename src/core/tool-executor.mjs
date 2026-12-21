@@ -28,6 +28,7 @@ import { sendApprovalDecision, sendCallback } from './callback-client.mjs';
 import { HookRunner } from '../config/hook-runner.mjs';
 import { buildFileDiff } from './file-diff.mjs';
 import { buildWorkScope } from './work-scope.mjs';
+import { formatV2Evidence, v2ToolAllowed, v2Unsupported } from '../context/v2/owner-run.mjs';
 import { loadDiskMemory, ensureBahulamDir, globalMemoryPath, projectMemoryPath } from './memory-disk.mjs';
 import { backgroundTasks } from './background-tasks.mjs';
 import { normalizeLintOutput, resolveLintCommand } from './lint-resolver.mjs';
@@ -1862,6 +1863,17 @@ export function createToolExecutor({
             _searchCodeUsed = true;
             const query = args.query || args.pattern;
             if (!query) return { success: false, output: 'query required', _tool: 'search_code' };
+            if (projectRegistry.codeRun) {
+                if (args.path) throw v2Unsupported('V2 path-filtered search is unavailable.');
+                const id = args.project_id ?? projectRegistry.resources()[0]?.project_id;
+                const project = projectRegistry.get(id);
+                if (!project) throw v2Unsupported('Select the admitted project from get_project_overview.');
+                const options = args.symbol
+                    ? { strategy: 'navigation', symbol: args.symbol, ...(args.kind ? { kind: args.kind } : {}) }
+                    : {};
+                const result = await project.retriever.retrieve(query, options);
+                return { success: true, output: formatV2Evidence(result), _tool: 'search_code', _method: 'v2' };
+            }
 
             let project;
             if (args.project_id) {
@@ -2817,11 +2829,20 @@ export function createToolExecutor({
          * @returns {Promise<Object>} - { success, output, ... }
          */
         async execute(name, args, options = {}) {
+            if (projectRegistry.codeRun) {
+                try {
+                    if (!v2ToolAllowed(name)) throw v2Unsupported('Tool unavailable in the committed V2 Code run: ' + name);
+                    return await toolMap[name](args);
+                } catch (error) {
+                    return { success: false, output: error.message, code: error.code, _tool: name };
+                }
+            }
             return executeToolWithHooks(name, args, options);
         },
 
         /** List all available tool names. */
         listTools() {
+            if (projectRegistry.codeRun) return Object.keys(toolMap).filter(v2ToolAllowed);
             return [...Object.keys(toolMap), ...pluginToolMap.keys()];
         },
 

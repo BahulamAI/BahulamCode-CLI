@@ -1,10 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ContextRetriever } from '../context/retriever.mjs';
+import { createProjectRetriever } from '../context/knowledge-engine.mjs';
+import { activeCodeRun, v2Unsupported } from '../context/v2/owner-run.mjs';
 import { projectDir, indexDir, projectHash } from '../core/paths.mjs';
 
 /** Build the local retrieval index and deterministic per-project knowledge envelope. */
 export async function buildProjectIndex(project, { force = false } = {}) {
+    const owner = activeCodeRun();
+    if (owner) {
+        owner.checkRoot(project);
+        if (force) throw v2Unsupported('V2 force refresh is unavailable. Select a new admitted revision.');
+        const prepared = await createProjectRetriever(project).prepare();
+        return { root: project, hash: projectHash(project), index: owner.indexRoot(),
+            stats: { skipped: prepared.mode === 'restored' }, sourceFingerprint: prepared.fingerprint,
+            knowledge_engine: 'v2', revision: owner.revision };
+    }
     const root = path.resolve(project);
     if (!fs.existsSync(root)) throw new Error(`project root not found: ${root}`);
 
@@ -13,7 +23,7 @@ export async function buildProjectIndex(project, { force = false } = {}) {
     const base = projectDir(root);
     const artifacts = ['bm25.json', 'chunks.json', 'symbols.json', 'graph.json'];
     const manifestPath = path.join(base, 'manifest.json');
-    const retriever = new ContextRetriever(root);
+    const retriever = createProjectRetriever(root);
     const sourceFingerprint = retriever.sourceFingerprint();
     const previous = readManifest(manifestPath);
     const upToDate = !force
