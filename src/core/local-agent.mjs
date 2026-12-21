@@ -343,6 +343,7 @@ export class LocalAgent {
         // the (scoped) toolExecutor; this only makes the schemas visible
         // to the model.
         extraToolSchemas = [],
+        toolAllowlist = null,
         summarizerModel = null,
         onModelUsage = null,
         directMaxOutputTokens = null,
@@ -367,6 +368,7 @@ export class LocalAgent {
         this.stagnationDetection = stagnationDetection;
         this.stagnationThreshold = stagnationThreshold;
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
+        this.toolAllowlist = (toolAllowlist instanceof Set && toolAllowlist.size) ? toolAllowlist : null;
         this.onModelUsage = onModelUsage;
         this.directMaxOutputTokens = directMaxOutputTokens;
         this.summarizerModel = summarizerModel
@@ -1072,7 +1074,18 @@ export class LocalAgent {
     }
 
     _buildToolDefs() {
-        if (!this.extraToolSchemas.length) return TOOL_SCHEMAS;
+        const core = this.toolAllowlist
+            // Filter by the schema's LITERAL name: built-in schema names are already
+            // canonical ('shell', 'read_file', 'read_files', 'search_code', …). Matching
+            // by canonicalToolName(t.name) would let an alias SOURCE name (read_files →
+            // read_file in TOOL_ALIASES) resurrect a DIFFERENT built-in schema of the same
+            // string — i.e. the distinct batch `read_files` tool would be offered to agents
+            // that only allow the singular `read_file`. The alias still governs invocation
+            // routing at execution time in the scoped executor; here we must not let it
+            // leak a non-allowed schema into the offer.
+            ? TOOL_SCHEMAS.filter(t => this.toolAllowlist.has(t.name))
+            : TOOL_SCHEMAS;
+        if (!this.extraToolSchemas.length) return core;
         // Dedupe extras against the core schemas AND against each other —
         // not just against the core 16. With enough plugins registered
         // (this isn't rare: research/azure/browser/render/document-authoring
@@ -1083,7 +1096,7 @@ export class LocalAgent {
         // not — it rejects the whole request with "tools: Tool names must
         // be unique", which only ever showed up for Claude models and
         // looked like a provider-specific quirk until traced to this.
-        const names = new Set(TOOL_SCHEMAS.map(t => t.name));
+        const names = new Set(core.map(t => t.name));
         const extras = [];
         for (const t of this.extraToolSchemas) {
             if (!t?.name || names.has(t.name)) continue;
@@ -1091,7 +1104,7 @@ export class LocalAgent {
             extras.push({ name: t.name, description: t.description || '',
                 input_schema: t.input_schema || { type: 'object', properties: {} } });
         }
-        return extras.length ? [...TOOL_SCHEMAS, ...extras] : TOOL_SCHEMAS;
+        return extras.length ? [...core, ...extras] : core;
     }
 
     _buildSystemPrompt(context, _retrievedContext = null) {

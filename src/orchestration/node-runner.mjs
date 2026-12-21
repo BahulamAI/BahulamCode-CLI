@@ -3,7 +3,7 @@ import { loadProjectContext } from '../core/project-context-loader.mjs';
 import { LocalAgent } from '../core/local-agent.mjs';
 import { backgroundTasks } from '../core/background-tasks.mjs';
 import { classifyShell, TIERS } from '../core/risk-tier.mjs';
-import { createScopedToolExecutor } from '../terminal/agents.mjs';
+import { createScopedToolExecutor, canonicalToolName } from '../terminal/agents.mjs';
 import { namespaceNodeEvents } from './events.mjs';
 
 /**
@@ -63,6 +63,14 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
   const extraToolSchemas = (ctx.toolExecutor?.listPluginToolSchemas?.() || [])
     .filter(schema => declaredTools.has(schema.canonical_name || schema.name));
 
+  // Canonical allowlist for the model-offered tool set: only offer built-in
+  // tools the scoped executor actually permits (canonical names), so the
+  // model never sees a tool it can't call. RemoteTrigger (plugin-schema path)
+  // continues to be offered via extraToolSchemas and is not affected here.
+  const toolAllowlist = new Set(
+    (Array.isArray(effectiveAgent.tools) ? effectiveAgent.tools : []).map(canonicalToolName).filter(Boolean),
+  );
+
   const localAgent = new LocalAgent({
     apiKey: useGateway ? null : apiKey,
     openRouterKey: useGateway ? null : openRouterKey,
@@ -77,6 +85,7 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     systemPromptOverride: effectiveAgent.prompt || effectiveAgent.system_prompt || null,
     maxTurns: effectiveAgent.max_iterations || null,
     extraToolSchemas,
+    toolAllowlist,
     onModelUsage: ctx.onModelUsage,
     directMaxOutputTokens: ctx.directMaxOutputTokens,
   });
