@@ -3,6 +3,7 @@
  */
 
 import { EventFormatter } from '../src/ui/formatter.mjs';
+import { glyph } from '../src/ui/chrome.mjs';
 import assert from 'node:assert';
 
 let passed = 0;
@@ -98,7 +99,7 @@ test('supports opt-in dotted block separator', () => {
         f.render({ type: 'tool_call', data: { call_id: 'call_1', tool: 'read_file', args: { file_path: 'src/a.js' } } });
         restore();
         assert.ok(captured.includes('First block'));
-        assert.ok(captured.includes('····'));
+        assert.ok(captured.includes(glyph('·', '.').repeat(4)));
         assert.ok(captured.includes('Reading'));
     } finally {
         restore();
@@ -145,7 +146,7 @@ test('renders tool_done (verbose)', () => {
     // no result.
     const lines = captured.trim().split('\n');
     assert.strictEqual(lines.length, 1, captured);
-    assert.ok(lines[0].trimStart().startsWith('⎿'), captured);
+    assert.ok(lines[0].trimStart().startsWith(glyph('⎿', '>')), captured);
 });
 
 test('renders phase_update with icons', () => {
