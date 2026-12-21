@@ -21,8 +21,11 @@ import { paint } from '../ui/palette.mjs';
 
 // ── Subcommands ──
 
-const subcommand = process.argv[2];
-const subcommandArgs = process.argv.slice(3);
+const rawArgs = process.argv.slice(2);
+const explicitText = rawArgs[0] === '--knowledge-v2-text-profile';
+const explicitV2 = explicitText || rawArgs[0] === '--knowledge-v2-profile';
+const cliArgs = explicitV2 ? rawArgs.slice(2) : rawArgs;
+const [subcommand, ...subcommandArgs] = cliArgs;
 
 const PLUGIN_MANAGEMENT_COMMANDS = new Set([
   'validate', 'check', 'lint',
@@ -668,7 +671,7 @@ async function main() {
   // Opt-in via BAHULAM_AUTO_ATTACH=1 so existing muscle memory (bahulam →
   // fresh REPL) isn't disrupted for users who haven't opted into the daemon
   // model. `bahulam --no-attach` bypasses even with the env var set.
-  const wantsAutoAttach = process.env.BAHULAM_AUTO_ATTACH === '1' && !process.argv.includes('--no-attach');
+  const wantsAutoAttach = !explicitV2 && process.env.BAHULAM_AUTO_ATTACH === '1' && !process.argv.includes('--no-attach');
   if (wantsAutoAttach && !subcommand) {
     const { findSessionForCwd } = await import('../daemon/daemonize.mjs');
     const existing = await findSessionForCwd(process.cwd());
@@ -681,7 +684,7 @@ async function main() {
   }
 
   // ── Headless mode (benchmarks, automation, daemonize) ──
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseArgs(cliArgs);
   // Slice D: when this process is a spawned daemon (via
   // `bahulam daemonize`), pull the initial prompt from the env var
   // rather than argv — child was spawned with stdio: 'ignore' and no
@@ -718,7 +721,51 @@ async function main() {
   await startTerminalRepl();
 }
 
-main().catch(err => {
+async function runOwnerCommand() {
+  if (!explicitV2) return main();
+  const { activeTextRun, withOwnerCodeRun, withOwnerTextRun, v2Unsupported } = await import('../context/v2/owner-run.mjs');
+  if (explicitText && (subcommand === 'text-index' && !subcommandArgs.length
+      || subcommand === 'workbench' && subcommandArgs.length === 1 && subcommandArgs[0] === 'text-index')) {
+    return withOwnerTextRun(rawArgs[1], 'index', () =>
+      process.stdout.write(JSON.stringify(activeTextRun().session.initialization) + '\n'));
+  }
+  if (explicitText && subcommand === 'text-search') {
+    const [query, file, line] = subcommandArgs;
+    const request = query === '--exact' && subcommandArgs.length === 3 && /^[1-9][0-9]*$/.test(line)
+      ? { selector: { path: file, line: Number(line) } }
+      : subcommandArgs.length === 1 && query?.trim() && !query.startsWith('--') ? { query } : null;
+    if (!request) throw v2Unsupported('Use text-search <query> or text-search --exact <path> <line>.');
+    return withOwnerTextRun(rawArgs[1], 'retrieve', async () => {
+      const { session, projectRoot, revision } = activeTextRun();
+      const result = await session.retrieve(projectRoot, revision, { ...request, application: true });
+      process.stdout.write(JSON.stringify({ initialization: session.initialization, ...result }) + '\n');
+    });
+  }
+  if (!explicitText && subcommand === 'workbench' && subcommandArgs.length === 1 && subcommandArgs[0] === 'code-index') {
+    return withOwnerCodeRun(rawArgs[1], async () => {
+      const { buildProjectIndex } = await import('../factory/indexer.mjs');
+      process.stdout.write(JSON.stringify(await buildProjectIndex(fs.realpathSync.native(process.cwd()))) + '\n');
+    });
+  }
+  const args = parseArgs(cliArgs);
+  if (subcommand !== '--local' || !args.prompt || (args.runtimeMode || (args.local ? 'local' : 'remote')) !== 'local'
+      || args.agent || args.workflow || args.vision?.length || (explicitText && (args.keyFromEnv || args.route === 'byok'))
+      || process.env.BAHULAM_DAEMON_SPAWNED === '1'
+      || process.env.BAHULAM_DAEMON_HOLD != null) {
+    throw v2Unsupported(explicitText ? 'Text supports local one-shot prompts and explicit Text index/search only.'
+      : 'Explicit V2 supports local one-shot prompts and Workbench code-index only.');
+  }
+  const { resolveGatewayUrl, resolveBackendUrl } = await import('../core/backend-url.mjs');
+  const localEndpoints = [resolveGatewayUrl(), resolveBackendUrl()].every(value => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol)
+      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  });
+  if (!localEndpoints) throw v2Unsupported('V2 requires loopback Gateway and backend endpoints.');
+  return explicitText ? withOwnerTextRun(rawArgs[1], 'retrieve', main) : withOwnerCodeRun(rawArgs[1], main);
+}
+
+runOwnerCommand().catch(err => {
   process.stderr.write(paint.state.danger('Fatal: ' + err.message) + '\n');
   process.exit(1);
 });

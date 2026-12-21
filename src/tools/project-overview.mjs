@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ContextRetriever } from '../context/retriever.mjs';
+import { createProjectRetriever } from '../context/knowledge-engine.mjs';
+import { activeCodeRun, v2Unsupported } from '../context/v2/owner-run.mjs';
 import { buildProjectSkeleton } from '../context/skeleton.mjs';
 import { indexDir as getIndexDir, projectConfigDir, bahulamHome } from '../core/paths.mjs';
 
@@ -360,6 +361,7 @@ function defaultScratchRoots() {
 export class ProjectRegistry {
     constructor() {
         this.projects = new Map();
+        this.codeRun = activeCodeRun();
         this.pending = new Map();
         this._environment = null;
         this.scratchRoots = new Set(defaultScratchRoots());
@@ -426,6 +428,22 @@ export class ProjectRegistry {
     }
 
     async register(rawPath, { forceRefresh = false, force_refresh = false, bypassProjectMarkers = false, deferIndex = false } = {}) {
+        if (this.codeRun) {
+            const root = rawPath ?? this.codeRun.projectRoot;
+            this.codeRun.checkRoot(root);
+            if (forceRefresh || force_refresh) throw v2Unsupported('Select a new admitted revision to update V2 Code.');
+            const id = projectId(root);
+            const existing = this.projects.get(id);
+            if (existing) return { resource: existing.resource, output: existing.resource.overview, already_registered: true };
+            const retriever = createProjectRetriever(root, 'v2');
+            const resource = {
+                project_id: id, root, name: path.basename(root), languages: [],
+                overview: 'V2 committed project ' + id + ' at revision ' + this.codeRun.revision,
+                index_status: 'v2', index_version: this.codeRun.revision, knowledge_engine: 'v2',
+            };
+            this.projects.set(id, { resource, retriever });
+            return { resource, output: resource.overview, already_registered: false };
+        }
         if (!rawPath) {
             throw new Error('get_project_overview requires a project path');
         }
@@ -494,7 +512,7 @@ export class ProjectRegistry {
                 commands: detectCommands(root), overview: 'Project at ' + root,
                 index_status: 'deferred', index_version: null,
             }, root, { probeEnvironment: false });
-            this.projects.set(id, { resource, retriever: new ContextRetriever(root) });
+            this.projects.set(id, { resource, retriever: createProjectRetriever(root) });
             return { already_registered: false, refreshed: false, resource, output: formatResource(resource) };
         }
         if (this.pending.has(id)) {
@@ -522,7 +540,7 @@ export class ProjectRegistry {
             };
         }
 
-        const retriever = new ContextRetriever(root);
+        const retriever = createProjectRetriever(root);
         const resourcePath = path.join(getIndexDir(root), RESOURCE_FILE);
         let resource = null;
 
@@ -588,6 +606,7 @@ export class ProjectRegistry {
     }
 
     async registerFileRead(candidate) {
+        if (this.codeRun) return null;
         if (!candidate || !fs.existsSync(candidate)) return null;
         let stat;
         try {

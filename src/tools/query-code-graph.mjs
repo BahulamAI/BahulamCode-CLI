@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { v2Unsupported } from '../context/v2/owner-run.mjs';
 
 const operations = ['imports', 'importers', 'resolve', 'trace'];
 const pageSize = 50;
@@ -24,6 +25,14 @@ export const QueryCodeGraphTool = {
         if (!project) throw new Error('A registered project_id from get_project_overview is required.');
         if (!operations.includes(operation)) throw new Error('Expected operation: ' + operations.join(', '));
         if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Expected a non-negative integer offset.');
+        if (project.retriever.version === 'v2') {
+            if (!['imports', 'importers'].includes(operation)) {
+                throw v2Unsupported('V2 supports committed compiler imports and importers only.');
+            }
+            const result = await project.retriever.graph(operation, file, offset);
+            const payload = { project_id, operation, ...result };
+            return { success: true, _tool: 'query_code_graph', output: JSON.stringify(payload), ...payload };
+        }
         if (operation === 'resolve' && (typeof specifier !== 'string' || !specifier.trim())) {
             throw new Error('A module specifier is required for resolve.');
         }

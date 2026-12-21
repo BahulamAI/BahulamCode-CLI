@@ -1,2 +1,5 @@
 src/protocol/generated.d.ts text eol=lf
 rust/bahulam-tui/src/protocol.rs text eol=lf
+
+# Worker entry points and vendored manifests are verified against exact bytes.
+worker/knowledge_v2_worker/** -text

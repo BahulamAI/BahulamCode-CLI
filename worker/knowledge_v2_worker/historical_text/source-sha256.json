@@ -1,0 +1,99 @@
+{
+  "commit": "3b7c4df6099d3d7b2a55a6ab2808c61774dc48e0",
+  "files": [
+    {
+      "file": "__init__.py",
+      "sha256": "fef9d255e497b291fc4998712ce8442e8e1f53aba9c2a8ac93429b3975513b63"
+    },
+    {
+      "file": "configuration_context/__init__.py",
+      "sha256": "30a579fcc25e55a270e84896fde68caf4383421c390735b53742fbf477c665d3"
+    },
+    {
+      "file": "configuration_context/discovery.py",
+      "sha256": "19f25037544713ca15dede71e33743f01d49135f0e3f4df5cde7c83e321d0835"
+    },
+    {
+      "file": "contracts.py",
+      "sha256": "73183f1a0e61532180dfdc8765caf9d984b94c112019304aaabf76ef5046a5e8"
+    },
+    {
+      "file": "evidence/__init__.py",
+      "sha256": "4992d31f5cb63bc6af8bfee1a8c0223c6efc97d8064b5b8abce1a16e9c8b7bf8"
+    },
+    {
+      "file": "evidence/packing.py",
+      "sha256": "3c80ca788b3bc3965cf21b1573ae6e88cfc9fd6244a7a5c9e09dcfd406a2677d"
+    },
+    {
+      "file": "evidence/provenance.py",
+      "sha256": "fa35d57491466392d6e7b1e6fd568a43a49d5fe0ebd0bc728cc7f25e166a8c86"
+    },
+    {
+      "file": "evidence/tokenizer.py",
+      "sha256": "7336d165dfff8f4903c2bc98cfb38f06678098bea4be8f4861ebc2007db3b75d"
+    },
+    {
+      "file": "evidence/verification.py",
+      "sha256": "9b02bc8c33dd21a3d760e8b074f7a125f30ead0ab2fad9cf8820383149137bff"
+    },
+    {
+      "file": "parsing/__init__.py",
+      "sha256": "067d83d7bc52975fd69850bc3ab82c8db541df5639ca5c2ca743773bb062c35b"
+    },
+    {
+      "file": "parsing/markdown.py",
+      "sha256": "1d8276171a38dc8dd4b7c7d232b8b55a281ba52889994cd6d18141cda5e79355"
+    },
+    {
+      "file": "parsing/tokenization.py",
+      "sha256": "cf2a5ee282740821572dcb5a7148eec2c12a909d38d7f2871784b733fde6c75f"
+    },
+    {
+      "file": "project_context/__init__.py",
+      "sha256": "a378e3b3aa05b3047a73399c740cac9379e1f1d94e865f220698c14df870baa9"
+    },
+    {
+      "file": "project_context/bm25.py",
+      "sha256": "f7de339a6945550d5e69851bed8a051ea97544b9589246da458132b501921a0c"
+    },
+    {
+      "file": "project_context/exact.py",
+      "sha256": "0fc11159297a94ab992b411c0308e842438c30674b42f4dd2919fac7db56451c"
+    },
+    {
+      "file": "project_context/fts.py",
+      "sha256": "29b5f1935db5c046595cc8e90f1a76c679a1281acda014899cde1f6396b64771"
+    },
+    {
+      "file": "service.py",
+      "sha256": "3c3467b40827590cdca26aab95387665fd37b3f952b462a1a60ee59389db87d3"
+    },
+    {
+      "file": "sources/__init__.py",
+      "sha256": "a95b495fcc2ef5aa384f94463dc41f657ee407ffb854f3d9e3ed3516dcef4145"
+    },
+    {
+      "file": "sources/documents.py",
+      "sha256": "8d41badaaabb254da4d45b3069157f29b1074745cff1b5a171e206332b2c6feb"
+    },
+    {
+      "file": "sources/git.py",
+      "sha256": "925b1b01492b2baa00192626ff2f7d6aa9fb2c7a327cd536fe5a30ccf9ba8fb4",
+      "upstreamSha256": "fae75ed69b86f35ec006233c1325bcec64a20a8b799e16f52aa7be62d9859eb1"
+    },
+    {
+      "file": "storage/__init__.py",
+      "sha256": "de5da7663ebab256f6614776149f3a55d27e05283ecc9d3e50b0d105c8cbb954"
+    },
+    {
+      "file": "storage/sqlite.py",
+      "sha256": "8d5b10b9904915e5225a81670277ec9c31be9b02c4fe55b725e216cf3ebcfeab"
+    },
+    {
+      "file": "storage/updates.py",
+      "sha256": "cb9901cf4aca6ec534d49d520971a976fdd37284f08b14723fa4d949ccebd4fc"
+    }
+  ],
+  "packageSha256": "d76497d53e282b3a1ad68ddf5833f4c13b02c2976dee7770e413f08398ac16a7"
+}

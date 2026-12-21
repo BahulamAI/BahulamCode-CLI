@@ -1,0 +1,46 @@
+﻿[
+    {
+        "file":  "factory/__init__.py",
+        "sha256":  "5577D4519B0A12BE8C8E2B748AFFB974F140D6AD9DF386B4044F3322FFD95C57"
+    },
+    {
+        "file":  "factory/code/__init__.py",
+        "sha256":  "35AC4F3F55B38EA1BDC5F44D71A22EDB7F987958229F07AE92934981C13496C2"
+    },
+    {
+        "file":  "factory/code/compiler.cjs",
+        "sha256":  "B8F36A8A17DC0CBFF46359E7EE6DE77054F6D7CDAC1C6DD7C65AAE73B1A77425"
+    },
+    {
+        "file":  "factory/code/source.py",
+        "sha256":  "E732D2EE4CD04C5D0BA81ED2A30825EF31D384EC379720D587C93D81CCAF22D2"
+    },
+    {
+        "file":  "factory/code/generic_source.py",
+        "sha256":  "132B64CDD39F3066C7D287639E83481DCAFFEF376A5F87228172D68A2DA7AF78"
+    },
+    {
+        "file":  "factory/code/ranking.py",
+        "sha256":  "3D17B99DC45FDF47CD474A5A6DF6B766BA133817FF4435F966BE623D0A813902"
+    },
+    {
+        "file":  "factory/code/service.py",
+        "sha256":  "E200573A87C7AD48A9E8D83F1970F6B7D5CC923BB78AB3ADC06C985F1591A95C"
+    },
+    {
+        "file":  "factory/code/storage.py",
+        "sha256":  "3AD776C2594CD67DA20F51703513F7E765D7A96DE74F82C8876C1311B772C4E4"
+    },
+    {
+        "file":  "factory/code/document_evidence.py",
+        "sha256":  "0959E5026171DA3B7C4621A9C83C598F5602FAF6B792A77AFE975B78FDDF7970"
+    },
+    {
+        "file":  "factory/runtime/__init__.py",
+        "sha256":  "F0B44D1083975E461EB75B27EB76C62D1F435C6708A1B7A7E65F877B79A655EA"
+    },
+    {
+        "file":  "factory/runtime/context.py",
+        "sha256":  "F3ED6D00DE4B38355210699C399CFAB06E1DC2BBBF3981FD5A4A3D50DE493F3A"
+    }
+]

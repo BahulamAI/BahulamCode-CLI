@@ -62,6 +62,26 @@ await test('_buildToolDefs returns tool definitions', async () => {
     assert.ok(defs[0].input_schema);
 });
 
+await test('literal tool allowlists preserve V1 and restrict both V2 module offers', () => {
+    const extra = { name: 'custom_probe', description: 'Test extension', input_schema: { type: 'object' } };
+    const agent = new LocalAgent({
+        apiKey: 'test', toolExecutor: executor, extraToolSchemas: [extra],
+        toolAllowlist: new Set(['read_file', 'search_code']),
+    });
+    assert.deepEqual(agent._buildToolDefs().map(tool => tool.name).sort(), ['custom_probe', 'read_file', 'search_code']);
+
+    agent.retriever = { version: 'v2' };
+    const [search] = agent._buildToolDefs();
+    assert.deepEqual(agent._buildToolDefs().map(tool => tool.name), ['search_code']);
+    assert.ok(search.input_schema.properties.symbol);
+    agent.toolAllowlist = null;
+    assert.deepEqual(agent._buildToolDefs().map(tool => tool.name).sort(),
+        ['get_project_overview', 'query_code_graph', 'search_code']);
+
+    agent.textRun = {};
+    assert.deepEqual(agent._buildToolDefs(), []);
+});
+
 await test('_buildSystemPrompt includes context', async () => {
     const agent = new LocalAgent({ apiKey: 'test', toolExecutor: executor });
     const prompt = agent._buildSystemPrompt({ cwd: '/tmp/project', gitBranch: 'main' });

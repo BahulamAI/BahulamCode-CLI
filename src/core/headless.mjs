@@ -22,6 +22,7 @@ import { ApprovalManager } from './approval.mjs';
 import { PluginRegistry } from '../plugins/registry.mjs';
 import { loadSettings } from '../config/settings.mjs';
 import { loadMcpServers } from '../mcp/loader.mjs';
+import { activeCodeRun, activeTextRun } from '../context/v2/owner-run.mjs';
 // daemon wiring — headless (and `bahulam daemonize`) also starts the socket
 // server + relay bridge when eventlog is enabled. Without this the daemon
 // is invisible to attach clients and to paired mobile devices.
@@ -56,6 +57,8 @@ import {
  * @param {boolean} [opts.verbose] - show progress on stderr
  */
 export async function runHeadless({ instruction, model, timeout = 300, maxCost, verbose = false, cacheReport = null, local = false, mode = null, vision = [], agent = null, workflow = null, route = null, keyFromEnv = null }) {
+    const v2Code = Boolean(activeCodeRun());
+    const v2Text = Boolean(activeTextRun());
     const startTime = Date.now();
     const runtimeMode = mode || (local ? 'local' : 'remote');
     const cliLocal = runtimeMode === 'local' || runtimeMode === 'direct';
@@ -65,6 +68,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
     };
 
     const emit = (obj) => {
+        if ((v2Code || v2Text) && obj.type === 'error') process.exitCode = 1;
         process.stdout.write(JSON.stringify(obj) + '\n');
     };
 
@@ -209,11 +213,14 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
         });
         return outcome;
     };
-    toolExecutor = createToolExecutor({ pluginRegistry, delegateRunner: runDelegateFromTool });
+    toolExecutor = v2Text ? { getProjectResources: () => [] }
+        : createToolExecutor({ pluginRegistry, delegateRunner: runDelegateFromTool });
 
     // Load MCP servers from settings chain (~/.claude/settings.json etc.)
     const _settings = await loadSettings();
-    const _mcpClients = await loadMcpServers(toolExecutor, _settings, { pluginRegistry });
+    const _mcpClients = v2Code || v2Text
+        ? []
+        : await loadMcpServers(toolExecutor, _settings, { pluginRegistry });
 
     // Auto-approve everything — no prompts
     const approval = new ApprovalManager({ autoApprove: true });
@@ -361,7 +368,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
 
     let projectResources = toolExecutor.getProjectResources();
     const promptRoots = promptProjectRoots(instruction);
-    if (promptRoots.length > 0) {
+    if (!v2Text && promptRoots.length > 0) {
         await toolExecutor.registerProjectRoots(promptRoots);
         projectResources = toolExecutor.getProjectResources();
     }
@@ -413,6 +420,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
     try {
         for await (const event of client.execute(instruction, execContext)) {
             const { type, data } = event;
+            if (type === 'text_context_receipt') emit({ type, ...data });
 
             if (type === 'tool_call' || type === 'tool_request') {
                 const isInternal = Boolean(data?.internal || data?.sub_agent);
@@ -858,6 +866,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
         } catch { /* silent */ }
     }
 
+    if (v2Code || v2Text) return;
     process.exit(0);
 }
 
