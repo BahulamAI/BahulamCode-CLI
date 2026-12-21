@@ -1700,7 +1700,11 @@ pub fn draw_with_view(
                 Line::styled(line.clone(), Style::default().fg(p.text).bg(p.input_bg))
             }));
             lines.push(Line::styled(
-                if interaction.mask_free_text { "Enter save · Esc back" } else { "Enter answer · Esc back" },
+                if interaction.mask_free_text {
+                    "Enter save · Esc back"
+                } else {
+                    "Enter answer · Esc back"
+                },
                 Style::default().fg(p.muted),
             ));
             frame.render_widget(
@@ -1708,7 +1712,11 @@ pub fn draw_with_view(
                     Block::default()
                         .borders(Borders::ALL)
                         .border_style(Style::default().fg(p.info))
-                        .title(if interaction.mask_free_text { " API key (masked) " } else { " Your answer " }),
+                        .title(if interaction.mask_free_text {
+                            " API key (masked) "
+                        } else {
+                            " Your answer "
+                        }),
                 ),
                 popup,
             );
