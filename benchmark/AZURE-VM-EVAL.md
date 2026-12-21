@@ -103,7 +103,7 @@ SUPABASE_SERVICE_KEY=eyJ...
 
 # ── Backend flags ───────────────────────────────────
 SKIP_QUOTA=1                          # Bypass credit-check for benchmark user
-TARANG_ENV=local                      # CLI resolves to http://127.0.0.1:8150
+BAHULAM_ENV=local                      # CLI resolves to http://127.0.0.1:8150
 LLM_GATEWAY=OpenRouterGateway
 ENCRYPTION_SECRET=dev-secret-change-in-production
 

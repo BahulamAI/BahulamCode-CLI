@@ -538,7 +538,7 @@ export async function runHeadless({ instruction, model, timeout = 300, maxCost, 
             if (type === 'session_info') {
                 if (data?.rate_limit) rateLimit = data.rate_limit;
                 // Surface session_id in the JSONL so multi-turn harnesses can
-                // capture it from turn N and forward on turn N+1 (via TARANG_SESSION_ID).
+                // capture it from turn N and forward on turn N+1 (via BAHULAM_SESSION_ID).
                 if (data?.session_id) emit({ type: 'session_info', session_id: data.session_id });
 
                 // — same daemon wiring the interactive REPL does on

@@ -172,7 +172,7 @@ def run_kepler(repo_dir: Path, instance: dict, model: str, timeout: int = 600, d
             text=True,
             cwd=str(repo_dir),
             timeout=timeout,
-            env={**os.environ, "TARANG_ENV": os.environ.get("TARANG_ENV", "local")},
+            env={**os.environ, "BAHULAM_ENV": os.environ.get("BAHULAM_ENV", "local")},
         )
         duration = time.time() - start
 

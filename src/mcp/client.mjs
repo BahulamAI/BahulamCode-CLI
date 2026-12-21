@@ -67,6 +67,11 @@ export class McpClient {
         });
 
         this.process.stdout.on('data', (data) => this._onData(data));
+        // Guard against an unhandled EPIPE: when the stdio server exits while a
+        // write is in flight, the raw stdin stream emits 'error'. Without a
+        // listener, Node surfaces it as an uncaught exception that kills the
+        // whole process (observed as a flaky `Error: write EPIPE` in CI).
+        this.process.stdin.on('error', () => {});
         this.process.on('error', () => {
             for (const { reject } of this.pending.values()) reject(safeMcpError('Could not start the MCP server process. Check its command and environment.'));
             this.pending.clear();
@@ -273,13 +278,30 @@ export class McpClient {
                 reject: (err) => { clearTimeout(timeout); reject(err); },
             });
             const msg = JSON.stringify({ jsonrpc: '2.0', id, method, params });
-            this.process.stdin.write(msg + '\n');
+            const w = this.process.stdin;
+            if (w && w.writable && !w.destroyed) {
+                w.write(msg + '\n', (err) => {
+                    if (err && this.pending.has(id)) {
+                        this.pending.delete(id);
+                        clearTimeout(timeout);
+                        reject(safeMcpError('MCP server closed its input before the request completed.'));
+                    }
+                });
+            } else if (this.pending.has(id)) {
+                this.pending.delete(id);
+                clearTimeout(timeout);
+                reject(safeMcpError('MCP server is not writable (already exited).'));
+            }
         });
     }
 
     _notify(method, params) {
         const msg = JSON.stringify({ jsonrpc: '2.0', method, params });
-        this.process?.stdin.write(msg + '\n');
+        const w = this.process?.stdin;
+        if (w && w.writable && !w.destroyed) {
+            // Fire-and-forget notification; a swallowed write error is fine.
+            w.write(msg + '\n', () => {});
+        }
     }
 
     _onData(data) {

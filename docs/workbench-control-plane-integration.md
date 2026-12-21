@@ -15,7 +15,7 @@ The read-only `repo-explorer` remains a local specialist and is not an A2A endpo
 ## Local Workbench verification
 
 Use Node.js 20 or later for the A2A runtime and run `npm ci` in the CLI checkout after pulling. From source, replace `bahulam` in the commands below with `node <absolute-cli-checkout>/src/terminal/main.mjs`.
-Keep the existing Bahulam backend and gateway running. Use `TARANG_ENV=local`, the local `TARANG_BACKEND_URL`,
+Keep the existing Bahulam backend and gateway running. Use `BAHULAM_ENV=local`, the local `BAHULAM_BACKEND_URL`,
 and the local `BAHULAM_GATEWAY_URL` for agent processes and sign in with the CLI's normal login flow.
 
 1. For an explicit Local-mode setup, run `bahulam workbench init --local --a2a-only --json`. Leave `BAHULAM_GATEWAY_URL` unset for initialization; this command only creates local registry, role, peer credential, and index files. The JSON reports the assigned worker port and the registry path contains the worker's `repo-…` ID. Managed mode is the default; it requires a CLI login and a reachable Control Plane at `http://127.0.0.1:8165` (or `BAHULAM_CONTROL_PLANE_URL`).

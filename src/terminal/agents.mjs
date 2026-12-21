@@ -115,9 +115,13 @@ const TOOL_ALIASES = new Map([
   // never-callable command tool.
   ['run_command', 'shell'],
   ['read', 'read_file'],
+  ['read_files', 'read_file'],
   ['write', 'write_file'],
   ['edit', 'edit_file'],
   ['grep', 'search_code'],
+  ['search', 'search_code'],
+  ['ls', 'list_files'],
+  ['list', 'list_files'],
 ]);
 
 export function canonicalToolName(value) {

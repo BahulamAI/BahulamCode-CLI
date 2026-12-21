@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 /**
@@ -18,6 +19,36 @@ export function serveEntryPath() {
 
 export function agentCardUrl({ host = '127.0.0.1', port, }) {
     return `http://${host}:${port}/.well-known/agent-card.json`;
+}
+
+const execFileAsync = promisify(execFile);
+
+async function pidsListeningOnPort(port) {
+    // Best-effort, same-user only: resolve the host PIDs bound to the port.
+    // lsof first (clean `-t` output), fuser fallback. Empty on no listener / missing tooling.
+    try {
+        const { stdout } = await execFileAsync('lsof', ['-t', '-i', `tcp:${port}`, '-sTCP:LISTEN'], { timeout: 3000 });
+        return String(stdout).split('\n').map((s) => s.trim()).filter(Boolean);
+    } catch { /* no listener or lsof absent */ }
+    try {
+        const { stdout } = await execFileAsync('fuser', [`${port}/tcp`], { timeout: 3000 });
+        return (String(stdout).match(/[0-9]+/g) ?? []);
+    } catch { /* no listener or fuser absent */ }
+    return [];
+}
+
+export async function terminateAgentOnPort(port, host = '127.0.0.1', { gracefulMs = 1500 } = {}) {
+    const signal = async (sig) => {
+        const pids = await pidsListeningOnPort(port);
+        for (const raw of pids) {
+            const pid = Number(raw);
+            if (!Number.isInteger(pid) || pid <= 0) continue;
+            try { process.kill(pid, sig); } catch { /* already gone */ }
+        }
+    };
+    await signal('SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, gracefulMs));
+    await signal('SIGKILL');
 }
 
 /**
@@ -90,6 +121,7 @@ export async function startGeneratedAgents({
     extraArgs = ['--local'], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
     startupTimeoutMs = 30_000, probeIntervalMs = 500,
     spawnProcess = spawnServeProcess, assertPortsAvailable = assertAgentPortsAvailable,
+    terminateAgent = terminateAgentOnPort,
 }) {
     if (!workerPort) throw new Error('startGeneratedAgents requires workerPort.');
     const targets = [
@@ -103,6 +135,14 @@ export async function startGeneratedAgents({
         const card = await probe(url);
         const cardMatches = card.ok && card.name === `Bahulam agent:${target.agent}`;
         const local = card.local === true;
+        if (cardMatches && local && requireManaged && !card.managed) {
+            // Managed discovery must not reuse a local-only (non-managed) agent: it
+            // would never register with the Control Plane. Replace it automatically.
+            await terminateAgent(target.port, host);
+            process.stderr.write(`[workbench] agent_replaced ✓ agent=${target.agent} port=${target.port} (replaced stale non-managed agent)\n`);
+            probes.push({ ...target, httpStatus: null, ok: false, error: null });
+            continue;
+        }
         if (card.ok && cardMatches && local && (card.managed === true) !== requireManaged) {
             const runningMode = card.managed === true ? 'Managed' : 'Local';
             const requestedMode = requireManaged ? 'Managed' : 'Local';

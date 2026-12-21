@@ -22,7 +22,7 @@ import {
     workbenchRepoAdd, workbenchRepoList,
 } from '../sandbox/workbench-commands.mjs';
 import {
-    spawnServeProcess, probeAgentCard, agentCardUrl,
+    spawnServeProcess, probeAgentCard, agentCardUrl, terminateAgentOnPort,
 } from '../sandbox/agent-boot.mjs';
 import { defaultRegistryPath, loadAgentRegistry, writeAgentRegistry } from '../sandbox/registry.mjs';
 import { activateWorkbenchRoutes } from '../factory/workbench-routes.mjs';
@@ -162,7 +162,7 @@ export async function ensureRepoWorkstationInit(root, { quiet = false } = {}) {
     // starting its worker. It must not require a separate OpenSandbox Compose
     // profile for every discovered repo; sandbox setup remains an explicit
     // workstation-init choice.
-    if (process.env.TARANG_ENV === 'local') {
+    if (process.env.BAHULAM_ENV === 'local') {
         try {
             await runWorkbenchInit(['--dir', root, '--a2a-only', '--skip-agents', '--skip-health', '--skip-index']);
             if (!quiet) process.stderr.write(`[workbench] agent_config_init ok repo=${path.basename(root)}\n`);
@@ -237,6 +237,12 @@ export async function startWorkbenchAgents(repos, {
         const card = await probe(target.url);
         const expectedName = target.slug === 'orchestrator' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker';
         if (card.ok && card.name === expectedName && card.local === true) {
+            if (requireManaged && !card.managed) {
+                await terminateAgentOnPort(target.port, host);
+                process.stderr.write(`[workbench] agent_replaced ✓ slug=${target.slug} port=${target.port} (replaced stale non-managed agent)\n`);
+                spawnTargets.push(target);
+                continue;
+            }
             if ((card.managed === true) !== requireManaged) {
                 const runningMode = card.managed === true ? 'Managed' : 'Local';
                 const requestedMode = requireManaged ? 'Managed' : 'Local';

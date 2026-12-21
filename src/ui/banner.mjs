@@ -91,7 +91,7 @@ export function printProjectInfo(version) {
 // ── Hints ────────────────────────────────────────────────────────────────
 
 export function printHints() {
-  const env = process.env.TARANG_ENV || process.env.NODE_ENV || 'production';
+  const env = process.env.BAHULAM_ENV || process.env.NODE_ENV || 'production';
   const dim = paint.text.dim;
   const accent = paint.brand.data;
 
@@ -109,7 +109,7 @@ export function printAuthStatus(creds) {
   const dim = paint.text.dim;
 
   const tokenOk = !!creds.token;
-  const env = process.env.TARANG_ENV || process.env.NODE_ENV || 'production';
+  const env = process.env.BAHULAM_ENV || process.env.NODE_ENV || 'production';
 
   write(`  Auth:     ${tokenOk
     ? `${check} logged in ${dim('(/whoami for details)')}`
@@ -130,7 +130,7 @@ export function printStyledConfig(creds) {
     return `${check} ${val.slice(0, 6)}...${val.slice(-4)}`;
   };
 
-  const env = process.env.TARANG_ENV || process.env.NODE_ENV || 'production';
+  const env = process.env.BAHULAM_ENV || process.env.NODE_ENV || 'production';
 
   write(`\n${paint.bold('Bahulam Code · Abundance')} ${dim('(~/.bahulam/config.json)')}\n`);
   write(`${dim('─'.repeat(50))}\n`);

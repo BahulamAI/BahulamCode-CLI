@@ -132,7 +132,7 @@ fi
 ssh "$VM" bash <<REMOTE_ENV
 cat > ~/.tarang-benchmark.env << 'ENVEOF'
 SKIP_QUOTA=1
-TARANG_ENV=local
+BAHULAM_ENV=local
 OPENROUTER_API_KEY=${OR_KEY}
 LICENSE_KEY=${LIC_KEY}
 KEPLER_STAGNATION_DETECTION=true

@@ -167,7 +167,7 @@ finally:
         path.join(root, 'src/terminal/main.mjs'), ...(startupResume ? ['--resume', 'command-fixture'] : [])], {
         cwd: project, encoding: 'utf8', timeout: 30000, maxBuffer: 4 * 1024 * 1024,
         env: { ...process.env, HOME: temp, USERPROFILE: temp, BAHULAM_HOME: home, B0_TOKEN: '', KEPLER_TOKEN: '',
-          BAHULAM_TUI: mode === 'default Rust startup' ? '' : mode.endsWith('from Node') ? 'node' : 'rust', TARANG_ENV: 'local', BAHULAM_TUI_MOUSE: '0',
+          BAHULAM_TUI: mode === 'default Rust startup' ? '' : mode.endsWith('from Node') ? 'node' : 'rust', BAHULAM_ENV: 'local', BAHULAM_TUI_MOUSE: '0',
           BAHULAM_TUI_MODE: mode === 'default Rust startup' ? '' : 'fullscreen',
           NO_COLOR: '', FORCE_COLOR: '3', BAHULAM_THEME: 'auto', COLORFGBG: mode === 'return via /tui' ? '0;15' : '15;0',
           BAHULAM_TUI_BINARY: mode === 'missing Rust binary' ? path.join(temp, 'missing-tui') : path.join(root, 'rust/target/debug/bahulam-tui'),

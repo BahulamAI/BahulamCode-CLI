@@ -15,7 +15,7 @@
  *   cost/behavior.
  *
  * Usage identical to run.mjs:
- *   TARANG_ENV=local node benchmark/model-comparison/run-persistent.mjs \
+ *   BAHULAM_ENV=local node benchmark/model-comparison/run-persistent.mjs \
  *     --label "baseline-deepseek-subagents-on" \
  *     --model deepseek/deepseek-v4-flash \
  *     --route platform
@@ -23,7 +23,7 @@
  * Notes:
  *   - Requires `kepler login` completed for the target backend
  *   - Session_id chaining is automatic (client instance carries it)
- *   - No child processes, no --resume, no TARANG_SESSION_ID env var
+ *   - No child processes, no --resume, no BAHULAM_SESSION_ID env var
  */
 
 import fs from 'node:fs';
@@ -470,7 +470,7 @@ async function main() {
         harness_mode: 'persistent',
         started_at: new Date().toISOString(),
         env: {
-            TARANG_ENV: process.env.TARANG_ENV || null,
+            BAHULAM_ENV: process.env.BAHULAM_ENV || null,
             NODE_VERSION: process.version,
         },
         config: {
@@ -486,7 +486,7 @@ async function main() {
 
     process.stderr.write(`\n═══════════════════════════════════════════════════════\n`);
     process.stderr.write(`Model Comparison Harness (PERSISTENT) — label="${opts.label}"\n`);
-    process.stderr.write(`  Backend env: ${process.env.TARANG_ENV || '(default)'}\n`);
+    process.stderr.write(`  Backend env: ${process.env.BAHULAM_ENV || '(default)'}\n`);
     process.stderr.write(`  Model:       ${opts.model || '(backend default)'}\n`);
     process.stderr.write(`  Route:       ${opts.route || '(unset)'}\n`);
     process.stderr.write(`  Questions:   ${questions.length} from ${opts.questions}\n`);

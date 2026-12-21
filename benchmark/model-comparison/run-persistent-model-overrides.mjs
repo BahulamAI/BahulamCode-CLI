@@ -37,7 +37,7 @@ function usage() {
 Persistent benchmark with model override support
 
 Usage:
-  TARANG_ENV=local node benchmark/model-comparison/run-persistent-model-overrides.mjs \\
+  BAHULAM_ENV=local node benchmark/model-comparison/run-persistent-model-overrides.mjs \\
     --questions benchmark/model-comparison/questions.json \\
     --label resolver-overrides-smoke \\
     --model moonshotai/kimi-k3 \\

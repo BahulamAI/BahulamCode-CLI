@@ -580,7 +580,7 @@ async function main() {
     Ctrl+C                  Exit
 
   Environment:
-    TARANG_ENV              Set backend (local, treetop, production)
+    BAHULAM_ENV              Set backend (local, treetop, production)
     ANTHROPIC_API_KEY       Direct Anthropic API key
     OPENROUTER_API_KEY      OpenRouter API key
     BAHULAM_CONFIG_DIR        Override config directory (default: ~/.bahulam)

@@ -12,7 +12,7 @@ npm run test:tui:roundtrip
 npm run tui:replay
 # Build and opt into the in-process Rust terminal client:
 npm run tui:build
-BAHULAM_TUI=rust TARANG_ENV=local node src/terminal/main.mjs
+BAHULAM_TUI=rust BAHULAM_ENV=local node src/terminal/main.mjs
 # Pipe-safe output, without taking over the terminal:
 npm run tui:replay -- --plain
 # Replay an actual session (keep its payloads directory alongside the log):
@@ -26,7 +26,7 @@ and usage/status. Up/Down and PageUp/PageDown scroll; Home returns to the top;
 q, Esc or Ctrl+C exits. Non-TTY input/output automatically selects plain output.
 There is no model call, credential requirement, prompt submission or tool execution.
 For a live coding session, start the normal Node CLI with
-`BAHULAM_DAEMON_EVENTLOG=1 TARANG_ENV=local node src/terminal/main.mjs`, then
+`BAHULAM_DAEMON_EVENTLOG=1 BAHULAM_ENV=local node src/terminal/main.mjs`, then
 open the resulting `~/.bahulam/sessions/<session-id>/events.jsonl` in another
 terminal with `--watch`. Find the newest session directory with
 `ls -td ~/.bahulam/sessions/* | head -1`. The Rust viewer refreshes every 250 ms

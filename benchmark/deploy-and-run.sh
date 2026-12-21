@@ -144,7 +144,7 @@ chmod 600 ~/.kepler/config.json ~/.orca/config.json
 
 cat > ~/.tarang-benchmark.env << ENVEOF
 SKIP_QUOTA=1
-TARANG_ENV=local
+BAHULAM_ENV=local
 LLM_GATEWAY=${GATEWAY}
 OPENROUTER_API_KEY=${API_KEY}
 LICENSE_KEY=${LICENSE_KEY}
