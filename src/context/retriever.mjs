@@ -9,7 +9,8 @@ import { GraphIndexer, isGraphSource } from './graph-indexer.mjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { indexDir as getIndexDir } from '../core/paths.mjs';
+import { indexDir as getIndexDir, projectDir as getProjectStorage } from '../core/paths.mjs';
+import { prepareV1IndexPath } from '../core/index-storage.mjs';
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', '.bahulam', '.kepler', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next']);
 const CODE_EXTS = new Set(['.js', '.mjs', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.rb', '.php', '.c', '.cpp', '.h', '.css', '.html', '.json', '.yaml', '.yml', '.toml', '.md', '.sh']);
@@ -25,12 +26,15 @@ function fileStamp(stat) {
 export class ContextRetriever {
     constructor(projectDir = process.cwd()) {
         this.projectDir = projectDir;
-        this.indexDir = getIndexDir(projectDir);
         this.index = null;
         this.fileStamps = new Map();
         this.symbolIndexer = null;
         this.chunkTexts = new Map(); // id → original text content
         this.graphIndexer = null; // cross-language reference graph (graph.json)
+    }
+
+    get indexDir() {
+        return getIndexDir(this.projectDir);
     }
 
     /** Stable content fingerprint for deciding whether persisted indexes are current. */
@@ -90,10 +94,10 @@ export class ContextRetriever {
         }
 
         // Persist
-        if (!fs.existsSync(this.indexDir)) fs.mkdirSync(this.indexDir, { recursive: true });
-        fs.writeFileSync(path.join(this.indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
-        fs.writeFileSync(path.join(this.indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
-        fs.writeFileSync(path.join(this.indexDir, 'symbols.json'), JSON.stringify(this.symbolIndexer.toJSON()));
+        const indexDir = prepareV1IndexPath(getProjectStorage(this.projectDir));
+        fs.writeFileSync(path.join(indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
+        fs.writeFileSync(path.join(indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
+        fs.writeFileSync(path.join(indexDir, 'symbols.json'), JSON.stringify(this.symbolIndexer.toJSON()));
 
         // Cross-language reference graph (additive; graph.json beside bm25.json).
         this.graphIndexer = new GraphIndexer(this.projectDir);
@@ -179,9 +183,9 @@ export class ContextRetriever {
         this.index = new BM25Index();
         this.index.buildIndex(Array.from(this.chunkTexts, ([id, text]) => ({ id, text })));
         try {
-            fs.mkdirSync(this.indexDir, { recursive: true });
-            fs.writeFileSync(path.join(this.indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
-            fs.writeFileSync(path.join(this.indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
+            const indexDir = prepareV1IndexPath(getProjectStorage(this.projectDir));
+            fs.writeFileSync(path.join(indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
+            fs.writeFileSync(path.join(indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
         } catch { /* keep serving the in-memory index when the cache is read-only */ }
         if (rebuildGraph) this.graphIndexer.indexFiles(discovery.graphFiles);
     }
@@ -252,9 +256,9 @@ export class ContextRetriever {
         // Persist. Best-effort — an unwritable indexDir shouldn't fail
         // the tool call.
         try {
-            if (!fs.existsSync(this.indexDir)) fs.mkdirSync(this.indexDir, { recursive: true });
-            fs.writeFileSync(path.join(this.indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
-            fs.writeFileSync(path.join(this.indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
+            const indexDir = prepareV1IndexPath(getProjectStorage(this.projectDir));
+            fs.writeFileSync(path.join(indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
+            fs.writeFileSync(path.join(indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
         } catch { /* best-effort persist */ }
 
         return newDocs.length;
@@ -295,9 +299,9 @@ export class ContextRetriever {
         this.index.buildIndex(remaining);
 
         try {
-            if (!fs.existsSync(this.indexDir)) fs.mkdirSync(this.indexDir, { recursive: true });
-            fs.writeFileSync(path.join(this.indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
-            fs.writeFileSync(path.join(this.indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
+            const indexDir = prepareV1IndexPath(getProjectStorage(this.projectDir));
+            fs.writeFileSync(path.join(indexDir, 'bm25.json'), JSON.stringify(this.index.toJSON()));
+            fs.writeFileSync(path.join(indexDir, 'chunks.json'), JSON.stringify(Object.fromEntries(this.chunkTexts)));
         } catch { /* best-effort */ }
 
         // Graph cleanup: drop the removed source's edges and re-resolve importers.

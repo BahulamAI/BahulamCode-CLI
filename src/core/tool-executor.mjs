@@ -1872,7 +1872,8 @@ export function createToolExecutor({
                     ? { strategy: 'navigation', symbol: args.symbol, ...(args.kind ? { kind: args.kind } : {}) }
                     : {};
                 const result = await project.retriever.retrieve(query, options);
-                return { success: true, output: formatV2Evidence(result), _tool: 'search_code', _method: 'v2' };
+                return { success: true, output: formatV2Evidence(result), _tool: 'search_code', _method: 'v2',
+                    ...(projectRegistry.codeRun.agentRetrieval ? { evidenceTokens: result.deliveryTokens } : {}) };
             }
 
             let project;
@@ -2831,7 +2832,55 @@ export function createToolExecutor({
         async execute(name, args, options = {}) {
             if (projectRegistry.codeRun) {
                 try {
-                    if (!v2ToolAllowed(name)) throw v2Unsupported('Tool unavailable in the committed V2 Code run: ' + name);
+                    const run = projectRegistry.codeRun;
+                    if (!v2ToolAllowed(name, run)) throw v2Unsupported('Tool unavailable in the committed V2 run: ' + name);
+                    if (run.agentRetrieval) {
+                        run.assertScope(args);
+                        if (args?.project_id !== undefined && !projectRegistry.get(args.project_id)) {
+                            throw v2Unsupported('Select the admitted project from get_project_overview.');
+                        }
+                        return await run.evidence(async tokenBudget => {
+                            if (name === 'get_project_overview') {
+                                const selected = args?.path ?? args?.project_path;
+                                if ((selected !== undefined && selected !== '.' && selected !== run.projectRoot)
+                                    || args?.force_refresh || args?.forceRefresh) {
+                                    throw v2Unsupported('Only the admitted project overview is available.');
+                                }
+                                const { project_id } = projectRegistry.resources()[0] ?? {};
+                                if (!project_id) throw v2Unsupported('The admitted project is not registered.');
+                                return { success: true, _tool: name, output: JSON.stringify({
+                                    project_id, repository: run.repository, revision: run.revision,
+                                }) };
+                            }
+                            if (name === 'search_project_context') {
+                                const { query, path: file, line } = args ?? {};
+                                const allowed = ['project_id', 'revision', 'query', 'path', 'line'];
+                                if (Object.keys(args ?? {}).some(key => !allowed.includes(key))
+                                    || (file !== undefined || line !== undefined
+                                        ? !file || typeof file !== 'string' || file.length > 512 || query !== undefined
+                                            || !Number.isSafeInteger(line) || line < 1
+                                        : typeof query !== 'string' || !query.trim() || query.length > 2000)) {
+                                    throw v2Unsupported('Supply a Text query or an exact committed path and line.');
+                                }
+                                const request = file === undefined ? { query } : { selector: { path: file, line } };
+                                const result = await run.searchText(request, tokenBudget);
+                                return { success: true,
+                                    output: `Text ${result.status}. Omitted passages: ${result.omitted.length}.\n${result.context}`,
+                                    evidenceTokens: result.tokens,
+                                    status: result.status, omitted: result.omitted.length, _tool: name, _method: 'v2-text' };
+                            }
+                            if (name === 'search_code') {
+                                const project = projectRegistry.get(args?.project_id ?? projectRegistry.resources()[0]?.project_id);
+                                if (!project || args?.path || typeof args?.query !== 'string' || !args.query.trim()
+                                    || args.query.length > 2000) throw v2Unsupported('Supply a Code query in the admitted project.');
+                                const navigation = args.symbol ? { strategy: 'navigation', symbol: args.symbol, kind: args.kind } : {};
+                                const result = await project.retriever.retrieve(args.query, { ...navigation, tokenBudget });
+                                return { success: true, output: formatV2Evidence(result), evidenceTokens: result.deliveryTokens,
+                                    _tool: name, _method: 'v2' };
+                            }
+                            return toolMap[name](args);
+                        });
+                    }
                     return await toolMap[name](args);
                 } catch (error) {
                     return { success: false, output: error.message, code: error.code, _tool: name };
@@ -2842,7 +2891,11 @@ export function createToolExecutor({
 
         /** List all available tool names. */
         listTools() {
-            if (projectRegistry.codeRun) return Object.keys(toolMap).filter(v2ToolAllowed);
+            if (projectRegistry.codeRun) {
+                const run = projectRegistry.codeRun;
+                return [...Object.keys(toolMap), ...(run.agentRetrieval ? ['search_project_context'] : [])]
+                    .filter(name => v2ToolAllowed(name, run));
+            }
             return [...Object.keys(toolMap), ...pluginToolMap.keys()];
         },
 
