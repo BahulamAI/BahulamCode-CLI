@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { bahulamHome, projectHash } from '../../core/paths.mjs';
+import { knowledgeIndexPath } from '../../core/index-storage.mjs';
 
 export const CODE_INDEX_SCHEMA = 1;
 
@@ -51,6 +52,10 @@ export function createCodeAdmission(options) {
     return createAdmission(options, ['code'], true);
 }
 
+export function createCodeRetrievalAdmission(options) {
+    return createAdmission(options, ['code'], false);
+}
+
 export function createTextAdmission(options) {
     return createAdmission(options, ['text', 'project-context'], false);
 }
@@ -85,7 +90,7 @@ function createAdmission({ projectRoot, revision, authorize }, modulePath, requi
     verifyRevision();
     const home = path.resolve(bahulamHome());
     const hash = projectHash(root);
-    const indexRoot = path.join(home, 'projects', hash, 'indexes', 'v2', ...modulePath);
+    const indexRoot = knowledgeIndexPath(path.join(home, 'projects', hash), 'v2', ...modulePath);
     const identity = Object.freeze({ engine: 'v2', schema: CODE_INDEX_SCHEMA, projectHash: hash, revision });
 
     function verify(requestRoot, requestRevision, operation) {

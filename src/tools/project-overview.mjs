@@ -564,7 +564,7 @@ export class ProjectRegistry {
                 index_status: 'ready',
                 index_version: fingerprint,
             };
-            fs.writeFileSync(resourcePath, JSON.stringify(resource));
+            fs.writeFileSync(path.join(getIndexDir(root), RESOURCE_FILE), JSON.stringify(resource));
         }
 
         this._attachLiveContext(resource, root);

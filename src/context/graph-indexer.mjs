@@ -3,7 +3,7 @@
  *
  * One repository graph with a resolver per language. Persisted as graph.json
  * beside bm25.json/chunks.json/symbols.json under
- * ~/.bahulam/projects/{hash}/index/. Skills, agents and plugins are OUT of
+ * the V1 index directory. Skills, agents and plugins are OUT of
  * scope for v1: this graph only answers checkout-bound questions
  * ("which files import this module?").
  *

@@ -5,7 +5,7 @@
  * vanilla-JS port of the auto-ontology frontend's MemoryGraphView
  * (deterministic radial "sunflower" layout, no physics/WebGL).
  *
- * Data source: ~/.bahulam/projects/{hash}/index/graph.json produced by
+ * Data source: the V1 index graph.json produced by
  * GraphIndexer (src/context/graph-indexer.mjs). Repo identity comes from the
  * sibling project-resource.json (src/tools/project-overview.mjs).
  *

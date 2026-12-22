@@ -251,15 +251,14 @@ await test('retriever indexes large source references up to the byte limit and u
         'leaf.js': 'export const x = 1;',
         'query.sql': 'SELECT * FROM reports',
     });
-    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-cache-'));
-    const open = () => {
-        const retriever = new ContextRetriever(dir);
-        retriever.indexDir = cache;
-        return retriever;
-    };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'graph-cache-'));
+    const previousHome = process.env.BAHULAM_HOME;
+    process.env.BAHULAM_HOME = home;
+    const open = () => new ContextRetriever(dir);
     try {
         let retriever = open();
         await retriever.buildIndex();
+        const cache = retriever.indexDir;
         const large = path.join(dir, 'large.ts');
         const importer = path.join(dir, 'app.js');
         const leaf = path.join(dir, 'leaf.js');
@@ -288,7 +287,9 @@ await test('retriever indexes large source references up to the byte limit and u
         assert.deepStrictEqual(fs.readFileSync(path.join(cache, 'bm25.json')), bm25);
     } finally {
         cleanup(dir);
-        cleanup(cache);
+        if (previousHome === undefined) delete process.env.BAHULAM_HOME;
+        else process.env.BAHULAM_HOME = previousHome;
+        cleanup(home);
     }
 });
 

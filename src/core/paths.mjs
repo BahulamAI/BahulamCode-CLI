@@ -12,7 +12,8 @@
  *     data/{plugin}/           — per-plugin state (state.db)
  *     projects/
  *       {hash}/                — per-project data (hash of project path)
- *         index/               — BM25 search index
+ *         indexes/             — versioned Knowledge Engine indexes
+ *         index/               — V1 compatibility backing directory
  *         checkpoints/         — file undo checkpoints
  *         state.json           — current session state
  *         sessions/            — session metadata archive
@@ -27,6 +28,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
+import { resolveV1IndexPath } from './index-storage.mjs';
 
 /**
  * Resolve the CLI home directory. Priority:
@@ -99,9 +101,9 @@ export function projectDir(projectPath) {
     return path.join(bahulamHome(), 'projects', projectHash(projectPath));
 }
 
-/** ~/.bahulam/projects/{hash}/index/ — BM25 search index. */
+/** Active V1 index path, including discovery of legacy indexes. */
 export function indexDir(projectPath) {
-    return path.join(projectDir(projectPath), 'index');
+    return resolveV1IndexPath(projectDir(projectPath));
 }
 
 /** ~/.bahulam/projects/{hash}/checkpoints/ — file undo. */

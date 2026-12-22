@@ -23,7 +23,8 @@ import { paint } from '../ui/palette.mjs';
 
 const rawArgs = process.argv.slice(2);
 const explicitText = rawArgs[0] === '--knowledge-v2-text-profile';
-const explicitV2 = explicitText || rawArgs[0] === '--knowledge-v2-profile';
+const explicitAgentRetrieval = rawArgs[0] === '--knowledge-v2-agent-profile';
+const explicitV2 = explicitText || explicitAgentRetrieval || rawArgs[0] === '--knowledge-v2-profile';
 const cliArgs = explicitV2 ? rawArgs.slice(2) : rawArgs;
 const [subcommand, ...subcommandArgs] = cliArgs;
 
@@ -723,7 +724,11 @@ async function main() {
 
 async function runOwnerCommand() {
   if (!explicitV2) return main();
-  const { activeTextRun, withOwnerCodeRun, withOwnerTextRun, v2Unsupported } = await import('../context/v2/owner-run.mjs');
+  const { activeTextRun, withOwnerAgentRetrieval, withOwnerCodeRun, withOwnerTextRun, v2Unsupported } = await import('../context/v2/owner-run.mjs');
+  if (explicitAgentRetrieval && subcommand === 'serve') {
+    const { main: serve } = await import('../a2a/serve.mjs');
+    return serve(subcommandArgs, rawArgs[1]);
+  }
   if (explicitText && (subcommand === 'text-index' && !subcommandArgs.length
       || subcommand === 'workbench' && subcommandArgs.length === 1 && subcommandArgs[0] === 'text-index')) {
     return withOwnerTextRun(rawArgs[1], 'index', () =>
@@ -741,7 +746,7 @@ async function runOwnerCommand() {
       process.stdout.write(JSON.stringify({ initialization: session.initialization, ...result }) + '\n');
     });
   }
-  if (!explicitText && subcommand === 'workbench' && subcommandArgs.length === 1 && subcommandArgs[0] === 'code-index') {
+  if (!explicitText && !explicitAgentRetrieval && subcommand === 'workbench' && subcommandArgs.length === 1 && subcommandArgs[0] === 'code-index') {
     return withOwnerCodeRun(rawArgs[1], async () => {
       const { buildProjectIndex } = await import('../factory/indexer.mjs');
       process.stdout.write(JSON.stringify(await buildProjectIndex(fs.realpathSync.native(process.cwd()))) + '\n');
@@ -762,6 +767,10 @@ async function runOwnerCommand() {
       && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   });
   if (!localEndpoints) throw v2Unsupported('V2 requires loopback Gateway and backend endpoints.');
+  if (explicitAgentRetrieval) {
+    if (args.keyFromEnv || args.route === 'byok') throw v2Unsupported('Agent retrieval requires the local Gateway.');
+    return withOwnerAgentRetrieval(rawArgs[1], main);
+  }
   return explicitText ? withOwnerTextRun(rawArgs[1], 'retrieve', main) : withOwnerCodeRun(rawArgs[1], main);
 }
 

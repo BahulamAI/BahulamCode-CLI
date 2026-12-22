@@ -5,16 +5,17 @@
  * Pure + zero-dep. Unit-testable via test/test-graph-viewer.mjs.
  *
  * Data path:
- *   ContextRetriever.buildIndex() → GraphIndexer → ~/.bahulam/projects/{hash}/index/graph.json
+ *   ContextRetriever.buildIndex() → GraphIndexer → V1 index graph.json
  *   { version:2, sourceStamps, nodes: { relPath: {kind:'File', language} }, edges:[{from,to,spec,kind,line,status,candidates}] }
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { indexDir, bahulamHome } from '../core/paths.mjs';
+import { resolveV1IndexPath } from '../core/index-storage.mjs';
 
 /**
- * Scan every indexed repo: ~/.bahulam/projects/<hash>/index/graph.json
+ * Scan every indexed repo for the V1 graph.json
  * plus the sibling project-resource.json for the authoritative root/name.
  *
  * @param {{home?: string}} [opts]
@@ -34,14 +35,15 @@ export function listIndexedGraphs({ home } = {}) {
 
   const repos = [];
   for (const hash of hashes) {
-    const graphPath = path.join(projectsRoot, hash, 'index', 'graph.json');
+    let graphPath;
     let raw = null;
     try {
+      graphPath = path.join(resolveV1IndexPath(path.join(projectsRoot, hash)), 'graph.json');
       raw = JSON.parse(fs.readFileSync(graphPath, 'utf-8'));
     } catch {
       continue; // no index yet — user will see the friendly hint instead
     }
-    const resourcePath = path.join(projectsRoot, hash, 'index', 'project-resource.json');
+    const resourcePath = path.join(path.dirname(graphPath), 'project-resource.json');
     let rootDir = hash;
     let name = hash;
     try {
@@ -67,8 +69,8 @@ export function listIndexedGraphs({ home } = {}) {
  * @returns {object|null} raw graph or null when no index exists yet
  */
 export function loadGraphJson(projectDir) {
-  const graphPath = path.join(indexDir(projectDir), 'graph.json');
   try {
+    const graphPath = path.join(indexDir(projectDir), 'graph.json');
     return JSON.parse(fs.readFileSync(graphPath, 'utf-8'));
   } catch {
     return null;

@@ -60,7 +60,7 @@ export async function buildProjectIndex(project, { force = false } = {}) {
     };
     if (!upToDate || !fs.existsSync(manifestPath)) writeJsonAtomically(manifestPath, manifest);
 
-    return { root, hash, index, manifestPath, stats: manifest.stats, sourceFingerprint };
+    return { root, hash, index: indexDir(root), manifestPath, stats: manifest.stats, sourceFingerprint };
 }
 
 function readManifest(file) {
