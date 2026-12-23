@@ -164,8 +164,10 @@ export async function handlePluginCommand(args, { cwd = process.cwd() } = {}) {
       plugin_dir: found.dir,
       manifest_path: found.manifestPath,
     };
+    if (args.workbenchRun) stored.workbench_run_id = args.workbenchRun;
     writeLocalWorkspaceSession(stored);
     session.plugin = stored.plugin;
+    if (stored.workbench_run_id) session.workbench_run_id = stored.workbench_run_id;
   }
 
   // 4. Start the workspace service
@@ -231,6 +233,7 @@ function printPluginUsage(cwd = process.cwd()) {
     `\n` +
     `  ${DIM}Options:${RESET}\n` +
     `    --port <n>        (open) bind a specific localhost port\n` +
+    `    --workbench-run <id>  (open) show this plugin's calls from a Workbench run\n` +
     `    --no-open         (open) start service without opening the browser\n` +
     `    --json            print machine-readable JSON\n` +
     `    --project         install into <cwd>/.bahulam/plugins instead of ~/.bahulam/plugins\n` +

@@ -68,6 +68,7 @@ export function createToolExecutor({
     // no reactive pulse.
     stateEmit = null,
     delegateRunner = null,
+    agentCwd = () => process.cwd(),
     // Execution channel. 'main' (REPL/headless/CLI): plugin entry agents and
     // allowlisted plugin agents are listed in the agent-context envelope.
     // Other plugin helpers stay workspace-scoped.
@@ -94,7 +95,7 @@ export function createToolExecutor({
     try { ensureBahulamDir('global'); } catch { /* ignore */ }
     let activeDelegateRunner = delegateRunner;
     const agentRegistry = createAgentRegistry({
-        cwd: () => process.cwd(),
+        cwd: agentCwd,
         pluginRegistry,
         channel,
     });
@@ -1118,13 +1119,26 @@ export function createToolExecutor({
             throwIfAborted(options.signal);
             const target = String(args.agent || args.name || args.slug || args.sub_agent || '').trim();
             const instruction = String(args.instruction || args.task || args.prompt || args.request || '').trim();
-            if (!target) {
-                return { success: false, output: 'delegate requires an agent slug or name.', _tool: 'delegate' };
+            const requiredTools = Array.isArray(args.plugin_tools)
+                ? [...new Set(args.plugin_tools.filter(name => typeof name === 'string' && name.trim()))]
+                : [];
+            if (!target && !requiredTools.length) {
+                return { success: false, output: 'delegate requires an agent name or required plugin tools.', _tool: 'delegate' };
             }
             if (!instruction) {
                 return { success: false, output: 'delegate requires an instruction.', _tool: 'delegate' };
             }
-            const agent = agentRegistry.findAgent(target);
+            const installedTools = new Set((pluginRegistry?.listTools?.() || []).map(tool => tool.name));
+            const eligible = agent => requiredTools.every(name => installedTools.has(name) && agent.tools?.includes(name));
+            const candidates = target ? [agentRegistry.findAgent(target)].filter(Boolean) : listRunnables();
+            const matches = candidates.filter(eligible);
+            if (requiredTools.length && matches.length !== 1) {
+                const reason = matches.length
+                    ? `Multiple specialists match the plugin tools: ${matches.map(agent => agent.slug).join(', ')}. Specify an agent.`
+                    : 'No matching specialist declares those installed plugin tools.';
+                return { success: false, output: reason, _tool: 'delegate' };
+            }
+            const [agent] = matches;
             if (!agent) {
                 return {
                     success: false,
@@ -1153,8 +1167,9 @@ export function createToolExecutor({
                 || payload.result
                 || (typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2));
             return {
-                success: delegated?.dispatched === false ? false : payload.success !== false,
-                output: String(output || ''),
+                success: delegated?.dispatched !== false && payload.success !== false && payload.status !== 'failed',
+                output: args.structured === true && payload.handoff ? payload.handoff : String(output || ''),
+                ...(payload.handoff ? { handoff: payload.handoff } : {}),
                 agent: compactAgentMetadata(agent),
                 run_id: payload.run_id || payload.graph_run_id || null,
                 node_results: payload.node_results || undefined,

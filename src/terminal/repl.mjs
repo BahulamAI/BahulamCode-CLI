@@ -130,6 +130,7 @@ import { exploreCategory, exploreCollapseEnabled, isExploreTool } from './repl-e
 import { session, orbitRef, sessionMgrRef, runtime } from './repl-state.mjs';
 import { safeCwd } from './repl-utils.mjs';
 import * as rqueue from '../ui/render-queue.mjs';
+import { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } from '../workbench/prompt-review.mjs';
 import { watchState } from './watch-state.mjs';
 import {
   appendContent,
@@ -3798,7 +3799,7 @@ async function handleRunCommand(rest = '', ctx) {
     if (result.status === 'failed') {
       process.stderr.write(`  ${c.red('✗')} ${result.output || `'${target}' failed.`}\n`);
     }
-    const historyCovered = Boolean(runnableAgent) && Boolean(creds.token);
+    const historyCovered = Boolean(runnableAgent) && Boolean(dispatchCtx.auth.token);
     if (result.output && result.status !== 'failed' && !historyCovered) {
       session.history.push(
         { role: 'user', content: `[${target}] ${instruction || 'run'}` },
@@ -3828,7 +3829,7 @@ function makeSessionSubstrate(ctx) {
     const done = runAgentDefinition(agent, instruction, ctx, session, push, {
       cwd: execContext.cwd,
       execContext,
-      pluginRegistry,
+      pluginRegistry: ctx.pluginRegistry,
     }).catch(err => push({ type: 'error', data: { message: err?.message || String(err) } }))
       .finally(() => {
         finished = true;
@@ -5023,6 +5024,7 @@ export async function startTerminalRepl() {
 
   const ctx = {
     auth,
+    pluginRegistry,
     toolExecutor: null,
     approval,
     jsonlWriter,
@@ -6623,6 +6625,35 @@ export async function startTerminalRepl() {
       session.budgetExceeded = true;
       process.stderr.write(`  ${c.yellow('⏹')} ${c.dim(`Budget reached ($${session.totalCost.toFixed(2)} of $${session.budgetUsd.toFixed(2)}). Use /budget clear to continue.`)}\n`);
       showPrompt();
+      return;
+    }
+
+    if (!followupId && isWorkbenchReviewPrompt(input)) {
+      const controller = new AbortController();
+      const interrupt = () => controller.abort();
+      process.once('SIGINT', interrupt);
+      rl.once('SIGINT', interrupt);
+      const reviewClient = { cancel: interrupt };
+      activeLocalAgent = reviewClient;
+      if (!_rustTuiActive) process.stderr.write('Planning multi-repo review via Workbench…\n');
+      let result;
+      try {
+        result = await runWorkbenchReviewPrompt(input, { signal: controller.signal });
+        if (result.ok) {
+          session.history.push({ role: 'user', content: input }, { role: 'assistant', content: result.answer });
+        }
+      } catch (error) {
+        result = { ok: false, answer: error.message };
+      } finally {
+        process.removeListener('SIGINT', interrupt);
+        rl.removeListener('SIGINT', interrupt);
+        if (activeLocalAgent === reviewClient) activeLocalAgent = null;
+      }
+      if (_rustTuiActive) emitRustCommandResult('Workbench review', result.answer, result.ok);
+      else {
+        process.stderr.write(`${renderMarkdown(result.answer, { width: process.stderr.columns || 96 })}\n`);
+        showPrompt();
+      }
       return;
     }
 

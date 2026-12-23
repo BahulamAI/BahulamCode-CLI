@@ -108,6 +108,21 @@ await test('workspace channel admits all plugin agents', async () => {
   assert.ok(slugs.includes('architecture-cartographer'));
 });
 
+await test('qualified plugin targets require the correct installed plugin and main-channel access', () => {
+  const registry = createAgentRegistry({
+    cwd: process.cwd(),
+    pluginRegistry: pluginRegistry(),
+    channel: 'main',
+    settingsLoader: settingsLoader([]),
+  });
+
+  const agent = registry.findAgent('plugin:excalidraw-spec/excalidraw-spec');
+  assert.strictEqual(agent.slug, 'excalidraw-spec');
+  assert.deepStrictEqual(agent.tools, ['scan_repository']);
+  assert.strictEqual(registry.findAgent('plugin:another-plugin/excalidraw-spec'), null);
+  assert.strictEqual(registry.findAgent('plugin:excalidraw-spec/architecture-cartographer'), null);
+});
+
 if (failed > 0) {
   console.error(`\n${failed} failed, ${passed} passed`);
   process.exit(1);

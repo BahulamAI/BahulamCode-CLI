@@ -159,6 +159,51 @@ Open [the local Workbench dashboard](http://127.0.0.1:8799/). Restart the CLI ag
 
 Expand a repository agent to see the profiles created, updated, or preserved by its most recent recorded Workbench configuration. The shared orchestrator and the repository worker are independently served. The repository explorer is a local specialist profile.
 
+### Review pinned evidence across repositories
+
+In the interactive CLI or Workbench session, ask for a two-repo or multi-repo review and name the repositories, files, and exact claims to check. For example:
+
+> Run a two-repo review. In the Bahulam-a2a repo, verify that docs/workbench-control-plane-integration.md contains "Agent Cards". In the Bahulam-backend repo, verify that app/main.py contains '@app.get("/health")'. Use the hello-world plugin to count the words in each claim.
+
+The Workbench orchestrator builds the plan in memory from its registry, pins each repo's current Git commit, and selects the installed `hello-world` entry agent for `word_count`. Planning, worker handoffs, specialist runs, and plugin calls share one run ID. For a one-shot invocation, use `bahulam --print "<the same prompt>"`. If the request lacks repo names, file paths, or exact claims, supply the missing details and retry.
+
+Use **docs-led two-repo review** in the prompt to run the dependent handoff. The docs worker checks the first claim and requests the planned backend worker. The orchestrator brokers the A2A handoff and sends the pinned backend evidence back to the docs worker for a tool-free continuation. The dashboard shows the request, waiting state, backend result, and resumed docs task under the original run ID. The continuation reuses the evidence without executing the earlier plugin calls again.
+
+Open the installed plugin workspace for an existing run with `bahulam plugin hello-world <docs-repo-path> --workbench-run <run-id>`. Open the plugin view from **Plugins** and expand **Workbench run**. The workspace loads that plugin's call outcomes and recorded counts through the existing authenticated local workspace service.
+
+Run `bahulam workbench repo list --kind repository --json` to find worker IDs. From each worker's Git checkout, get the revision to review with `git rev-parse HEAD`. Start the orchestrator and the workers, then save a review plan such as:
+
+```json
+{
+  "checks": [
+    {
+      "workerId": "repo-docs-id",
+      "revision": "<full docs commit ID>",
+      "path": "docs/api.md",
+      "contains": "GET /health"
+    },
+    {
+      "workerId": "repo-backend-id",
+      "revision": "<full backend commit ID>",
+      "path": "tests/routes.txt",
+      "contains": "GET /health"
+    }
+  ]
+}
+```
+
+Run `bahulam workbench review review-plan.json`. Replace a check's `workerId` with `repository` to select the registered worker by an exact root path or unique checkout folder name. The orchestrator verifies the worker's Agent Card advertises `repository.inspect` by default. A check can specify a different `capability`.
+
+Each worker checks its committed Git blob and returns the commit, file path, SHA-256 and matching line. The orchestrator reports whether any checks disagree after every worker returns valid evidence. An unavailable worker blocks synthesis and produces a failed review result with the affected worker ID. The dashboard shows progress, ownership and synthesis dependencies under the same run ID. A manually repeated review starts a separate run. Workbench does not automatically replay failed plugin calls. Ctrl+C requests cancellation of an accepted Local A2A task and its active handoffs. Managed cancellation requires Control Plane authorization.
+
+A review check can also include a `specialist` object with `agent`, `pluginTools`, and `instruction`. For example, use `"agent": "plugin:hello-world/hello-greeter"`, `"pluginTools": ["word_count"]`, and ask the specialist to count the words in the claim and summarize the verified evidence. The repository worker reads the pinned file first, runs the specialist scoped to the required plugin tools, and returns the evidence and specialist handoff. A failed or missing required plugin call blocks synthesis. The existing review journal retains evidence references, specialist IDs and plugin call outcomes.
+
+Managed prompt reviews use the existing Control Plane dispatch and claim endpoints. The demo authorizes only `plugin:hello-world/hello-greeter` with the installed `hello-world.word_count` tool on a registered evidence worker. The worker checks the claim receipt before it runs the specialist and permits one call to each granted tool. For a local demo restart, sync the roots again and re-register the managed agents for new work. Completed review evidence remains readable in the original Workbench journal under the same run ID.
+
+If a replacement agent registers while an older task is still queued or running, the run-state API reports that task as interrupted. Automatic recovery of unfinished attempts requires the Control Plane's durable execution repository and remains separate from local journal recovery.
+
+In Local mode, a worker that declares the `delegate` tool can run a named specialist from its CLI agent catalog, or select a specialist by the required installed `plugin_tools`. If multiple specialists qualify, provide the agent name. A specialist can use `workbench_run_status` if its profile declares that tool. It shows only state and dependencies for the current run. `RemoteTrigger` callers can request `structured: true` to receive a handoff with findings, evidence references, plugin calls, open questions and specialist attribution.
+
 Select a run in **Context** to see the agents that handled it, their elapsed execution times, and the exact JSONL files containing their events. **Read live result** asks the selected agent for its A2A Task and displays the result artifact while that task is in the agent's in-memory store. **Usage** can show the selected run or all recent runs.
 
 **Capabilities** lists Workbench subagents, discovered skills and configured MCP servers alongside observed calls in the current scope. A configured MCP server may have zero calls. Restart the Workbench agent processes to record the new capability and cache fields on future runs. A cache hit rate uses only responses with an explicit cache-read count and a known inclusive prompt-token count. Cache writes and missing values are displayed separately.
@@ -167,7 +212,7 @@ Use `node $entry workbench logs --task <task-id>` from the same Bahulam home to 
 
 Expand **Files and artifacts** in Context for recorded skill-file activity, `AGENTS.md` documents supplied to the model, and A2A result counts. The audit records file identifiers and artifact IDs. File contents, edits made through shell commands and manually modified files are outside the file audit.
 
-Agent processes append observability metadata to JSONL under `BAHULAM_HOME/factory/observability`. The dashboard reads a recent window of these files. Prompts, tool arguments, output bodies, and credentials stay out of the journal. It covers Workbench agent activity and does not read standalone CLI chat sessions or the Control Plane database.
+Agent processes append observability metadata to JSONL under `BAHULAM_HOME/factory/observability`. Use `bahulam workbench logs --run <run-id> --json` to read the recent events for one run. The same journal stores the outcome and evidence references for pinned reviews, so the dashboard's **Read result** can recover those when a worker or orchestrator restarts. Prompts, raw tool output, file contents, and credentials stay out of the journal. This recovery covers the recent local journal window. The demo Control Plane still loses its registry and authorization state on restart.
 
 The [Control Plane integration notes](docs/workbench-control-plane-integration.md) describe the managed lifecycle and the current test adapter. Run `node --test test/test-managed-a2a.mjs` from the CLI checkout to exercise that adapter with a test orchestrator and workers. Managed end-to-end verification requires the canonical service, schemas, and development credentials.
 

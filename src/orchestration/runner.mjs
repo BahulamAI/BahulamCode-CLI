@@ -77,7 +77,10 @@ export async function* runGraph(graphSpec, triggerInput = {}, ctx = {}, options 
       try {
         for await (const event of runNode(node, node.agent, instruction, ctx, nodeOptions)) {
           answer.feed(event);
-          if (event.type === 'complete' && typeof event.data?.final_response === 'string') {
+          if (event.type === 'error') {
+            nodeStatus = 'failed';
+            output = event.data?.message || event.data?.error || 'Agent execution failed.';
+          } else if (nodeStatus === 'completed' && event.type === 'complete' && typeof event.data?.final_response === 'string') {
             output = event.data.final_response;
           }
           yield event;
@@ -145,7 +148,10 @@ async function collectNodeRun(node, instruction, ctx, options) {
   try {
     for await (const event of runNode(node, node.agent, instruction, ctx, options)) {
       answer.feed(event);
-      if (event.type === 'complete' && typeof event.data?.final_response === 'string') {
+      if (event.type === 'error') {
+        nodeStatus = 'failed';
+        output = event.data?.message || event.data?.error || 'Agent execution failed.';
+      } else if (nodeStatus === 'completed' && event.type === 'complete' && typeof event.data?.final_response === 'string') {
         output = event.data.final_response;
       }
       events.push(event);

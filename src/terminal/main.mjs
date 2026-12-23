@@ -52,6 +52,10 @@ function parsePluginArgs(argv) {
       case '--help':
       case '-h': parsed.help = true; break;
       case '--port': parsed.port = Number(argv[++i]) || 0; break;
+      case '--workbench-run':
+        parsed.workbenchRun = argv[++i];
+        if (!/^[a-zA-Z0-9_.:@+-]{1,160}$/.test(parsed.workbenchRun || '')) throw new Error('--workbench-run requires a Workbench run ID.');
+        break;
       case '--no-open': parsed.open = false; break;
       case '--json': parsed.json = true; parsed.open = false; break;
       case '--project': parsed.global = false; break;
@@ -271,25 +275,41 @@ async function main() {
       await runWorkbenchDashboard(subcommandArgs.slice(1));
       return;
     }
-    if (['send', 'delegate', 'exec'].includes(subcommandArgs[0])) {
+    if (['send', 'delegate', 'exec', 'review'].includes(subcommandArgs[0])) {
       const { readWorkbenchRegistry, RemoteTriggerTool } = await import('../tools/remote-trigger.mjs');
       const [action, agentId, ...words] = subcommandArgs;
-      if (!agentId || !words.length) throw new Error(`Usage: bahulam workbench ${action} <agent-id> <instruction>`);
-      const delegateTo = action === 'send' ? undefined : agentId;
-      const operation = action === 'exec' ? 'sandbox-exec' : undefined;
-      const target = delegateTo ? 'orchestrator' : agentId;
+      const review = action === 'review';
+      if (!agentId || (review ? words.length : !words.length)) {
+        throw new Error(review ? 'Usage: bahulam workbench review <plan.json>' : `Usage: bahulam workbench ${action} <agent-id> <instruction>`);
+      }
+      const delegateTo = action === 'delegate' || action === 'exec' ? agentId : undefined;
+      const operation = review ? 'review' : action === 'exec' ? 'sandbox-exec' : undefined;
+      const target = review || delegateTo ? 'orchestrator' : agentId;
       const agent = readWorkbenchRegistry().find(entry => entry.id === target);
       if (!agent?.agent_card_url) throw new Error(`No Workbench agent registered with ID '${target}'.`);
-      const task = words.join(' ');
+      let task = words.join(' ');
+      if (review) {
+        const { readFile } = await import('node:fs/promises');
+        const { parseReviewPlan } = await import('../factory/review.mjs');
+        task = JSON.stringify(parseReviewPlan((await readFile(agentId, 'utf8')).replace(/^\uFEFF/, '')));
+      }
       let dispatchRef;
       const { readWorkstationConfig } = await import('../factory/workstation-config.mjs');
       if (readWorkstationConfig().control_plane?.enabled === true) {
         const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
         dispatchRef = await createManagedDispatch({ agentId: target, instruction: task, workerId: delegateTo, operation });
       }
-      const result = await RemoteTriggerTool.call({ endpoint: agent.agent_card_url, task, protocol: 'a2a', delegateTo, operation, dispatchRef });
-      process.stdout.write(`${result}\n`);
-      if (result.startsWith('A2A error:')) process.exitCode = 1;
+      const controller = new AbortController();
+      const interrupt = () => controller.abort();
+      process.once('SIGINT', interrupt);
+      try {
+        const result = await RemoteTriggerTool.call({ endpoint: agent.agent_card_url, task, protocol: 'a2a', delegateTo, operation, dispatchRef, signal: controller.signal });
+        process.stdout.write(`${result}\n`);
+        if (controller.signal.aborted) process.exitCode = 130;
+        else if (result.startsWith('A2A error:')) process.exitCode = 1;
+      } finally {
+        process.removeListener('SIGINT', interrupt);
+      }
       return;
     }
     if (subcommandArgs[0] === 'repo') {
@@ -499,6 +519,7 @@ async function main() {
     bahulam workbench sync         Sync registered roots with the configured Control Plane
     bahulam workbench send <id> <task>  Submit a task to a registered A2A agent
     bahulam workbench delegate <id> <task>  Route a task through the orchestrator to a registered worker
+    bahulam workbench review <plan.json>   Check pinned evidence from multiple Workbench repositories
     bahulam workbench dashboard         View local A2A agents, tasks and observed usage
     bahulam workbench logs [--task <id>] [--agent <id>]  Read recent Workbench events in the terminal
     bahulam workbench exec <id> <command>   Run a command through a sandbox-enabled worker
@@ -690,6 +711,23 @@ async function main() {
   const daemonPrompt = daemonSpawned ? (process.env.BAHULAM_DAEMON_INITIAL_PROMPT || '').trim() : '';
   const effectivePrompt = args.prompt || (daemonSpawned && daemonPrompt) || '';
   const hasGraphTarget = Boolean(args.agent || args.workflow);
+  if (effectivePrompt && !hasGraphTarget && !daemonSpawned) {
+    const { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } = await import('../workbench/prompt-review.mjs');
+    if (isWorkbenchReviewPrompt(effectivePrompt)) {
+      const controller = new AbortController();
+      const interrupt = () => controller.abort();
+      process.once('SIGINT', interrupt);
+      try {
+        const result = await runWorkbenchReviewPrompt(effectivePrompt, { signal: controller.signal });
+        process.stdout.write(`${result.output}\n`);
+        if (controller.signal.aborted) process.exitCode = 130;
+        else if (!result.ok) process.exitCode = 1;
+      } finally {
+        process.removeListener('SIGINT', interrupt);
+      }
+      return;
+    }
+  }
   // A prompt (--print/-p or positional "instruction") or a named
   // agent/workflow is an explicit one-shot request: run it headless and
   // exit, regardless of whether stdin/stdout is a TTY. (Previously this

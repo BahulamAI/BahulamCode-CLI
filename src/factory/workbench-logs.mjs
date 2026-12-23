@@ -5,10 +5,12 @@ export function printWorkbenchLogs(args, write = console.log) {
     const { values: filters } = parseArgs({ args, options: {
         task: { type: 'string' },
         agent: { type: 'string' },
+        run: { type: 'string' },
+        json: { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
     } });
     if (filters.help) {
-        write('Usage: bahulam workbench logs [--task <id>] [--agent <id>]');
+        write('Usage: bahulam workbench logs [--run <id>] [--task <id>] [--agent <id>] [--json]');
         return;
     }
     const history = readRecentRunEvents();
@@ -16,11 +18,16 @@ export function printWorkbenchLogs(args, write = console.log) {
     for (const row of history) {
         if (row.parentTaskId && taskIds.has(row.parentTaskId)) taskIds.add(row.taskId);
     }
-    const rows = history.filter(row => (!filters.task || taskIds.has(row.taskId)) && (!filters.agent || row.agentId === filters.agent));
+    const rows = history.filter(row => (!filters.task || taskIds.has(row.taskId))
+        && (!filters.run || row.runId === filters.run) && (!filters.agent || row.agentId === filters.agent));
+    if (filters.json) {
+        write(JSON.stringify(rows, null, 2));
+        return;
+    }
     if (!rows.length) write('No matching Workbench events in the recent journal.');
     for (const row of rows) {
         const details = [
-            row.tool, row.reportedModel, row.targetWorkerId, row.reason,
+            row.tool, row.reportedModel, row.targetWorkerId, row.reason, row.stepId, row.state,
             row.action && `${row.action} ${row.path}`,
             row.files?.map(file => file.path).join(', '),
             row.artifactId && `artifact=${row.artifactId}`,

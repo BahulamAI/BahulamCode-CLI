@@ -16,6 +16,7 @@ import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { resolveWebUrl } from '../core/backend-url.mjs';
 import { LocalAgentRelay } from './agent-relay.mjs';
 import { PluginRegistry } from '../plugins/registry.mjs';
+import { readRecentRunEvents } from '../factory/run-journal.mjs';
 import {
   DEFAULT_MAX_RAW_BYTES,
   contentTypeForPath,
@@ -593,9 +594,24 @@ async function routeRequest({ req, res, sessionId, token, events, sseClients, em
       plugin: v.plugin,
       name: v.name,
       permissions: v.permissions,
+      workbenchRun: session.workbench_run_id || null,
       url: `/plugin-view/${encodeURIComponent(v.plugin)}/${v.source.split('/').map(encodeURIComponent).join('/')}`,
     }));
     sendJson(res, 200, { ok: true, views });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/workbench-plugin-run') {
+    const runId = session.workbench_run_id;
+    const plugin = session.plugin?.name;
+    if (!runId || !plugin) return sendJson(res, 404, { ok: false, error: 'No plugin run was selected.' });
+    const events = readRecentRunEvents().filter(event => event.runId === runId);
+    const recorded = events.findLast(event => event.kind === 'review.result')?.result;
+    const receipts = (recorded?.checks || []).flatMap(check => check.specialist?.pluginCalls || []);
+    const calls = events.filter(event => event.kind === 'tool.finished' && event.plugin === plugin).map(event => ({
+      callId: event.callId, taskId: event.taskId, agent: event.subagent || event.agentId,
+      tool: event.tool, success: event.success, metrics: receipts.find(call => call.callId === event.callId && call.plugin === plugin)?.metrics,
+    }));
+    sendJson(res, 200, { ok: true, runId, plugin, verdict: recorded?.synthesis?.verdict, calls });
     return;
   }
 
@@ -2903,6 +2919,32 @@ function openPluginView(key){
   pane.innerHTML='<div class="file-header"><span>⚙</span><span class="path">'+esc(view.plugin)+' · '+esc(view.name)+'</span></div>'+
     '<div class="frame-preview"><iframe sandbox="'+sandbox.join(' ')+'" src="'+esc(view.url)+'?token='+encodeURIComponent(token)+'"></iframe></div>';
   viewer.appendChild(pane);
+  if(view.workbenchRun){
+    const panel=document.createElement('details');
+    panel.className='file-header';
+    const label=document.createElement('summary');
+    label.textContent='Workbench run '+view.workbenchRun;
+    const result=document.createElement('div');
+    const refresh=document.createElement('button');
+    refresh.type='button';
+    refresh.textContent='Refresh activity';
+    const load=async()=>{
+      try{
+        const run=await api('/api/workbench-plugin-run');
+        result.replaceChildren();
+        for(const call of run.calls){
+          const row=document.createElement('p');
+          row.textContent=[call.agent,call.tool,call.success?'Succeeded':'Failed',call.metrics?.words==null?'':call.metrics.words+' words'].filter(Boolean).join(' · ');
+          result.appendChild(row);
+        }
+        if(!run.calls.length)result.textContent='No recorded calls for this plugin.';
+      }catch(error){result.textContent=error.message;}
+    };
+    refresh.addEventListener('click',load);
+    panel.append(label,refresh,result);
+    pane.prepend(panel);
+    void load();
+  }
 }
 function setTurnRunning(running){
   turnRunning=Boolean(running);

@@ -57,3 +57,43 @@ export function readRecentRunEvents() {
     }
     return events.sort((a,b) => a.time.localeCompare(b.time)).slice(-1500);
 }
+
+/** Project the existing journal into a run-scoped view without task or tool inputs. */
+export function readWorkbenchRunState(runId) {
+    const taskStates = { 'task.submitted': 'queued', 'task.started': 'running', 'task.completed': 'completed',
+        'task.failed': 'failed', 'task.canceled': 'canceled' };
+    const specialistStates = { 'subagent.started': 'running', 'subagent.completed': 'completed',
+        'subagent.failed': 'failed', 'subagent.canceled': 'canceled' };
+    const tasks = new Map();
+    const steps = new Map();
+    const specialists = new Map();
+    const events = readRecentRunEvents();
+    const latestProcesses = new Map(events.filter(event => event.kind === 'agent.online')
+        .map(event => [event.agentId, event.processInstanceId]));
+    for (const event of events) {
+        if (event.runId !== runId) continue;
+        const { agentId, taskId, parentTaskId, targetWorkerId, stepId, state, dependsOn, childTaskId,
+            subagent, subagentRunId, parentSubagentRunId } = event;
+        if (taskStates[event.kind]) {
+            let taskState = taskStates[event.kind];
+            const currentProcess = latestProcesses.get(agentId);
+            if (['queued', 'running'].includes(taskState) && currentProcess && currentProcess !== event.processInstanceId) {
+                taskState = 'interrupted';
+            }
+            tasks.set(taskId, { taskId, parentTaskId, agentId, state: taskState });
+        }
+        if (stepId && state) {
+            steps.set(stepId, { stepId, taskId, agentId: stepId === 'synthesis' ? agentId : targetWorkerId || agentId,
+                state, dependsOn, childTaskId });
+        }
+        if (subagentRunId && specialistStates[event.kind]) {
+            specialists.set(subagentRunId, { subagentRunId, parentSubagentRunId, taskId, agentId, subagent, state: specialistStates[event.kind] });
+        }
+    }
+    const stepStates = [...steps.values()].map(step => {
+        const owner = tasks.get(step.taskId);
+        return owner?.state === 'interrupted' && ['queued', 'running', 'waiting'].includes(step.state)
+            ? { ...step, state: 'interrupted' } : step;
+    });
+    return { runId, tasks: [...tasks.values()], steps: stepStates, specialists: [...specialists.values()] };
+}

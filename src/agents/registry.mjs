@@ -147,6 +147,10 @@ export function createAgentRegistry({
     return pluginRegistry.listAgents().map(pluginAgentToLocalShape).filter(agent => agent.slug);
   }
 
+  function isRunnablePluginAgent(agent, allowlist) {
+    return channel === 'workspace' || allowlist.has(agent.slug) || agent.entry_agent === true;
+  }
+
   function listRunnables() {
     const bySlug = new Map();
     for (const agent of listLocalAgents(currentCwd())) {
@@ -162,7 +166,7 @@ export function createAgentRegistry({
     const allowlist = new Set(pluginAgentAllowlist());
     for (const agent of listPluginAgents()) {
       if (!agent.slug || bySlug.has(agent.slug)) continue;
-      if (channel === 'workspace' || allowlist.has(agent.slug) || agent.entry_agent === true) {
+      if (isRunnablePluginAgent(agent, allowlist)) {
         bySlug.set(agent.slug, { ...agent, runnable: true });
       }
     }
@@ -187,6 +191,15 @@ export function createAgentRegistry({
   function findAgent(target) {
     const needle = String(target || '').trim().toLowerCase();
     if (!needle) return null;
+    if (needle.startsWith('plugin:')) {
+      const allowlist = new Set(pluginAgentAllowlist());
+      const agent = listPluginAgents().find(candidate =>
+        candidate._plugin_name
+        && `plugin:${candidate._plugin_name}/${candidate.slug}`.toLowerCase() === needle
+        && isRunnablePluginAgent(candidate, allowlist)
+      );
+      return agent ? { ...agent, runnable: true } : null;
+    }
     return listRunnables().find(agent => [
       agent.slug,
       agent.id,

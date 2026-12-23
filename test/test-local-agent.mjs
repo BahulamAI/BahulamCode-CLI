@@ -3,7 +3,7 @@
  * (No real LLM calls — tests internal logic only.)
  */
 
-import { LocalAgent } from '../src/core/local-agent.mjs';
+import { LocalAgent, toOpenAIMessage } from '../src/core/local-agent.mjs';
 import { DEFAULT_REASONING_MODEL } from '../src/config/model-defaults.mjs';
 import { createToolExecutor } from '../src/core/tool-executor.mjs';
 import assert from 'node:assert';
@@ -25,6 +25,17 @@ async function test(name, fn) {
 console.log('\n\x1b[1mtest-local-agent.mjs\x1b[0m\n');
 
 const executor = createToolExecutor();
+
+await test('gateway tool messages preserve structured plugin output', () => {
+    const output = { words: 4, sentences: 1 };
+    const [message] = toOpenAIMessage({
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call-word-count', content: output }],
+    });
+    assert.equal(message.tool_call_id, 'call-word-count');
+    assert.deepEqual(JSON.parse(message.content), output);
+    assert.equal(toOpenAIMessage({ role: 'tool', tool_call_id: 'call-zero', content: 0 }).content, '0');
+});
 
 await test('constructor sets defaults', async () => {
     const agent = new LocalAgent({ apiKey: 'sk-ant-test', toolExecutor: executor });

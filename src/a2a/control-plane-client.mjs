@@ -17,7 +17,7 @@ import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
-const EVENT_KIND = { started: 'task.accepted', completed: 'task.completed', failed: 'task.failed' };
+const EVENT_KIND = { started: 'task.accepted', completed: 'task.completed', failed: 'task.failed', progress: 'task.progress' };
 
 function controlPlaneUrl() {
     const saved = readWorkstationConfig().control_plane?.url;
@@ -124,10 +124,11 @@ export function createControlPlaneHttpAdapter() {
                 runId: result.run_id,
                 taskId: result.task_id,
                 attemptId: result.attempt_id,
+                reviewSpecialist: result.review_specialist,
             };
         },
 
-        async authorizeDelegation({ parent, workerId, instructionDigest, operation }) {
+        async authorizeDelegation({ parent, workerId, instructionDigest, operation, reviewSpecialist }) {
             const result = await post('/v1/agent-runtime/delegations', {
                 parent_run_id: parent.runId,
                 parent_task_id: parent.taskId,
@@ -135,8 +136,11 @@ export function createControlPlaneHttpAdapter() {
                 worker_id: workerId,
                 instruction_digest: instructionDigest,
                 operation: operation ?? null,
+                ...(reviewSpecialist || operation === 'review-resume' ? { parent_process_instance_id: parent.processInstanceId } : {}),
+                ...(reviewSpecialist ? { review_specialist: reviewSpecialist } : {}),
             });
-            return { authorized: result.authorized, workerId: result.worker_id, dispatchRef: result.dispatch_ref };
+            return { authorized: result.authorized, workerId: result.worker_id, dispatchRef: result.dispatch_ref,
+                reviewSpecialist: result.review_specialist };
         },
 
         async recordEvent(event) {
@@ -149,6 +153,7 @@ export function createControlPlaneHttpAdapter() {
                 process_instance_id: event.processInstanceId,
                 a2a_task_id: event.a2aTaskId,
                 kind: EVENT_KIND[event.type],
+                ...(event.summary ? { summary: event.summary } : {}),
             });
             return { recorded: result.recorded };
         },
