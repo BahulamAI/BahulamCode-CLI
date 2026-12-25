@@ -224,4 +224,10 @@ The [Control Plane integration notes](docs/workbench-control-plane-integration.m
 - [Original Knowledge Engine V2 in the CLI: setup, storage and validation](./docs/knowledge-v2-node.md)
 - [Release and packaging guide](./RELEASE.md) · [Apache 2.0 license](./LICENSE)
 
+Search defaults to V2 over current working files (including eligible untracked
+files), with a 3,000-token context limit. Documentation-only roots use
+Markdown-aware Text retrieval; mixed projects can use `search_project_context`.
+Node 22.21+ and Git are required. Set `BAHULAM_SEARCH_ENGINE=v1` to use legacy
+search. Existing graph commands remain available.
+
 To work on the CLI from a source checkout, run `npm ci` and `npm test`. For Rust terminal changes, also run `npm run test:tui`.

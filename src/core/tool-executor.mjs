@@ -29,6 +29,7 @@ import { HookRunner } from '../config/hook-runner.mjs';
 import { buildFileDiff } from './file-diff.mjs';
 import { buildWorkScope } from './work-scope.mjs';
 import { formatV2Evidence, v2ToolAllowed, v2Unsupported } from '../context/v2/owner-run.mjs';
+import { searchEngine } from '../context/search-engine.mjs';
 import { loadDiskMemory, ensureBahulamDir, globalMemoryPath, projectMemoryPath } from './memory-disk.mjs';
 import { backgroundTasks } from './background-tasks.mjs';
 import { normalizeLintOutput, resolveLintCommand } from './lint-resolver.mjs';
@@ -54,7 +55,7 @@ export function createToolExecutor({
     checkpoints = null,
     hookRunner = null,
     interactionHandler = null,
-    deferProjectIndex = false,
+    deferProjectIndex = searchEngine() === 'v2',
     onAutoRegisterStart = null,
     onAutoRegisterDone = null,
     pluginRegistry = null,
@@ -182,6 +183,21 @@ export function createToolExecutor({
             context, max_count: maxCount, max_filesize: '500K', head_limit: headLimit,
         });
         return output === 'No matches found.' ? '' : listingOutput(String(output), directory, args.project_id);
+    }
+
+    async function workspaceSearch(project, args, module = 'auto') {
+        const { searchWorkspace } = await import('../context/v2/workspace-search.mjs');
+        const selectedPath = args.path ? await resolvePath(args.path, args) : undefined;
+        const selector = args.line === undefined ? undefined : {
+            path: path.relative(project.resource.root, selectedPath ?? '').split(path.sep).join('/'), line: args.line,
+        };
+        const result = await searchWorkspace(project.resource.root, {
+            query: args.query || args.pattern, module, path: selectedPath, include: args.include,
+            symbol: args.symbol, kind: args.kind, selector,
+        });
+        return { success: true, output: result.output, _tool: module === 'text' ? 'search_project_context' : 'search_code',
+            _method: 'v2-' + result.route, evidenceTokens: result.evidenceTokens, tokenBudget: result.tokenBudget,
+            snapshot: result.snapshot, source: 'working-files', status: result.status, omitted: result.omitted };
     }
 
     async function commandCwd(args = {}, { readOnly = false } = {}) {
@@ -1873,7 +1889,17 @@ export function createToolExecutor({
 
         query_code_graph: (args) => occRegistry.call('query_code_graph', args, { projectRegistry }),
 
-        // 6. search_code → combined rg + BM25 for best results
+        search_project_context: async (args) => {
+            const project = args.project_id ? projectRegistry.get(args.project_id)
+                : args.path ? projectRegistry.projectForPath(await resolvePath(args.path, args))
+                : projectRegistry.resources().length === 1 ? projectRegistry.get(projectRegistry.resources()[0].project_id) : null;
+            if (!project) throw new Error('Select a registered project_id for document search.');
+            if (args.line !== undefined && (!args.path || !Number.isSafeInteger(args.line) || args.line < 1 || args.query || args.pattern))
+                throw new Error('Supply a document query or an exact path and positive line number.');
+            return workspaceSearch(project, args, 'text');
+        },
+
+        // V2 searches current working files; explicit V1 retains its original combined result.
         search_code: async (args) => {
             _searchCodeUsed = true;
             const query = args.query || args.pattern;
@@ -1908,6 +1934,7 @@ export function createToolExecutor({
                     _tool: 'search_code',
                 };
             }
+            if (searchEngine(args.engine) === 'v2') return workspaceSearch(project, args);
             if (project?.resource.index_status === 'deferred') {
                 await projectRegistry.register(project.resource.root, { bypassProjectMarkers: true });
                 project = projectRegistry.get(project.resource.project_id);

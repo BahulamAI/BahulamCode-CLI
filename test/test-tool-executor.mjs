@@ -183,7 +183,8 @@ await test('registerProjectRoots makes prompt roots available to file tools', as
     fs.writeFileSync(path.join(cli, 'package.json'), '{"name":"cli"}\n');
 
     try {
-        const multi = createToolExecutor();
+        // Only the roots explicitly registered by this test are admitted.
+        const multi = createExecutorWithoutAutoRegister();
         const docsOnly = await multi.registerProjectRoots([docs]);
         assert.deepStrictEqual(docsOnly.map(r => r.success), [true]);
 
@@ -214,7 +215,7 @@ await test('read_file registers exact outside file under its own project', async
     fs.writeFileSync(path.join(docs, 'package.json'), '{"name":"docs"}\n');
 
     try {
-        const outside = createToolExecutor();
+        const outside = createExecutorWithoutAutoRegister();
         const registered = await outside.registerProjectRoots([docs]);
         assert.deepStrictEqual(registered.map(r => r.success), [true]);
 
@@ -295,7 +296,7 @@ await test('search_code routes through the registered project index', async () =
         project_id: projectId,
         query: 'createToolExecutor',
     });
-    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.success, true, result.output);
     assert.ok(result.output.includes('tool-executor'));
 });
 
@@ -599,7 +600,12 @@ await test('search paths round-trip through read, write and replay in the select
         const full = path.join(roots[1], label);
         for (const name of ['grep', 'search_code', 'search_files']) {
             const result = await run(name, { path: full, pattern: 'marker' });
-            assert.ok(result.output.includes(`${label}:1:${source}`), name + ': ' + result.output);
+            if (result._method?.startsWith('v2-')) {
+                const evidence = JSON.parse(result.output).evidence;
+                assert.ok(evidence.some(item => item.path === label && item.start === 1 && item.text === source), name + ': ' + result.output);
+            } else {
+                assert.ok(result.output.includes(`${label}:1:${source}`), name + ': ' + result.output);
+            }
             assert.ok(!result.output.includes(full));
         }
         const list = await run('list_files', { path: 'src', pattern: '*.tsx' });
@@ -1069,7 +1075,7 @@ await test('multiple projects require explicit routing, while exact outside read
     fs.writeFileSync(path.join(second, 'pyproject.toml'), '[project]\nname="second"\n');
 
     try {
-        const multi = createToolExecutor();
+        const multi = createExecutorWithoutAutoRegister();
         const firstOverview = await multi.execute('get_project_overview', { path: first });
         const secondOverview = await multi.execute('get_project_overview', { path: second });
         assert.strictEqual(firstOverview.success, true);

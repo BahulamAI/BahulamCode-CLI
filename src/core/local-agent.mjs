@@ -8,6 +8,7 @@ import { CLI_INFO_SCHEMA, CLI_INFO_PROMPT } from './cli-info.mjs';
 import { attachHandoff, codingHandoff } from './coding-handoff.mjs';
 import { QueryCodeGraphTool } from '../tools/query-code-graph.mjs';
 import { createProjectRetriever } from '../context/knowledge-engine.mjs';
+import { searchEngine } from '../context/search-engine.mjs';
 import { activeCodeRun, activeTextRun, formatV2Evidence, v2ToolAllowed } from '../context/v2/owner-run.mjs';
 import { createStagnationTracker, stagnationMessage } from './stagnation.mjs';
 import { PromptCache } from './cache.mjs';
@@ -206,17 +207,29 @@ const TOOL_SCHEMAS = [
     },
     {
         name: 'search_code',
-        description: 'Discover relevant code using text, symbols and BM25-ranked snippets.',
+        description: 'Search current working files with bounded V2 evidence, including uncommitted edits and eligible untracked files. Documentation-only roots use Text search. Use search_project_context for documents in mixed projects.',
         input_schema: {
             type: 'object',
             properties: {
                 project_id: { type: 'string', description: 'Registered project for relative paths' },
-                pattern: { type: 'string', description: 'Regex pattern to search for' },
+                pattern: { type: 'string', description: 'Alias for query; V1 also uses this as a ripgrep regex' },
+                query: { type: 'string', description: 'Search terms for V2 (preferred over pattern)' },
+                engine: { type: 'string', enum: ['v1', 'v2'], description: 'Optional explicit search engine override' },
+                symbol: { type: 'string', description: 'Exact symbol for V2 compiler navigation' },
+                kind: { type: 'string', enum: ['definition', 'reference', 'call'] },
                 path: { type: 'string', description: 'Directory or file to search in (default: project root)' },
                 include: { type: 'string', description: 'File glob filter (e.g., "*.ts")' },
             },
-            required: ['pattern'],
+            anyOf: [{ required: ['query'] }, { required: ['pattern'] }],
         },
+    },
+    {
+        name: 'search_project_context',
+        description: 'Search working Markdown/text documents with heading-aware V2 retrieval and a hard context budget. Supply a query, or path and line for an exact passage. Cite the returned working snapshot and line range.',
+        input_schema: { type: 'object', properties: {
+            project_id: { type: 'string' }, query: { type: 'string' }, path: { type: 'string' },
+            line: { type: 'integer', minimum: 1 }, include: { type: 'string' },
+        } },
     },
     {
         name: 'search_files',
@@ -433,7 +446,7 @@ export class LocalAgent {
         const textContext = this.textRun ? await this.textRun.retrieve(instruction) : null;
         const v2 = this.retriever?.version === 'v2';
         const pinnedContext = v2 && !this.agentRetrieval ? await this.retriever.retrieve(instruction) : null;
-        if (!this.textRun && !this.evidenceOnly && !v2) try {
+        if (!this.textRun && !this.evidenceOnly && !v2 && searchEngine() === 'v1') try {
             retrievedContext = this.retriever.retrieve(instruction, 8);
             if (retrievedContext.length > 0) {
                 yield { type: 'status', data: { message: `Context: ${retrievedContext.length} relevant chunks from index` } };
@@ -1129,7 +1142,7 @@ export class LocalAgent {
             return [
                 ...TOOL_SCHEMAS.filter(tool => v2ToolAllowed(tool.name)
                     && (!this.agentRetrieval || tool.name !== 'get_project_overview')
-                    && tool.name !== 'search_code' && tool.name !== 'query_code_graph'),
+                    && tool.name !== 'search_code' && tool.name !== 'query_code_graph' && tool.name !== 'search_project_context'),
                 { name: 'search_code', description: 'Search the admitted committed V2 index. Supply symbol for exact navigation.',
                     input_schema: { type: 'object', required: ['query'], additionalProperties: false, properties: {
                         query: { type: 'string' }, project_id: { type: 'string' },
@@ -1201,7 +1214,9 @@ export class LocalAgent {
             'You have access to tools for reading, writing, and executing code.',
             this.retriever.version === 'v2'
                 ? 'Use search_code for discovery or exact symbols and query_code_graph for compiler imports and importers. Cite the admitted revision and lines.'
-                : 'Use search_code for discovery. For a known file, use query_code_graph with its registered project_id to inspect imports, find importers, resolve a module specifier or trace a dependency path. Cite the source file and line of resolved edges.',
+                : searchEngine() === 'v2'
+                    ? 'Use search_code for current working code and search_project_context for Markdown/text requirements. V2 includes eligible untracked files and edits. Evidence snapshot IDs are private content snapshots, not repository commits. Use query_code_graph separately for dependency relationships.'
+                    : 'Use search_code for discovery. For a known file, use query_code_graph with its registered project_id to inspect imports, find importers, resolve a module specifier or trace a dependency path. Cite the source file and line of resolved edges.',
             'Use project-relative paths for file and search tools. Pass project_id when multiple roots are registered.',
             'Use tools to accomplish the user\'s request. Be concise and direct.',
             'Shell command substitution (backticks, $()) is allowed but requires user approval — use it when it is the natural expression; otherwise prefer plain commands.',

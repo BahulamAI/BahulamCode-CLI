@@ -1,0 +1,132 @@
+{
+  "root": "/Users/sree/Sites/Tarang-Orca/bahulam-workbench-docs/PRDs",
+  "methodology": "Actual search_code tool, same working directory and queries, isolated index home. V1 retains its unbounded output; V2 uses a 3000 pinned-WordPiece-token limit including metadata. V2 output is JSON, so compare evidence source lines and tokens, not serialized line count.",
+  "limitation": "Retrieval-only comparison. No model answer-quality or provider-billed cost measurement.",
+  "results": [
+    {
+      "query": "OpenSandbox",
+      "v1": {
+        "method": "rg+bm25",
+        "tokens": 10162,
+        "outputLines": 288,
+        "elapsedMs": 1508.59
+      },
+      "v2": {
+        "method": "v2-text",
+        "tokens": 2966,
+        "outputLines": 1,
+        "elapsedMs": 2202.78,
+        "source": "working-files",
+        "snapshot": "259ce171ec91e70bf3f5ca7037e7b64ec93ad8a5",
+        "route": "text",
+        "status": "partial",
+        "omitted": 13,
+        "budget": 3000,
+        "sourceLines": 43,
+        "duplicateSourceLines": 0,
+        "ranges": [
+          {
+            "path": "PRD-126-Isolated-Factory-Execution-And-Evidence.md",
+            "start": 71,
+            "end": 78
+          },
+          {
+            "path": "PRD-126-Isolated-Factory-Execution-And-Evidence.md",
+            "start": 79,
+            "end": 85
+          },
+          {
+            "path": "PRD-122-Addendum-SelfHosted-Stack.md",
+            "start": 61,
+            "end": 70
+          },
+          {
+            "path": "PRD-122c-Bahulam-Code-Workbench-Local-Setup.md",
+            "start": 31,
+            "end": 34
+          },
+          {
+            "path": "PRD-122-Bahulam-Autonomous-Agent-Factory-Master.md",
+            "start": 31,
+            "end": 33
+          },
+          {
+            "path": "PRD-122c-Bahulam-Code-Workbench-Local-Setup.md",
+            "start": 204,
+            "end": 210
+          },
+          {
+            "path": "PRD-122-Addendum-SelfHosted-Stack.md",
+            "start": 96,
+            "end": 99
+          }
+        ]
+      }
+    },
+    {
+      "query": "microVM orchestrator",
+      "v1": {
+        "method": "rg+bm25",
+        "tokens": 17326,
+        "outputLines": 786,
+        "elapsedMs": 122.75
+      },
+      "v2": {
+        "method": "v2-text",
+        "tokens": 2973,
+        "outputLines": 1,
+        "elapsedMs": 903.92,
+        "source": "working-files",
+        "snapshot": "259ce171ec91e70bf3f5ca7037e7b64ec93ad8a5",
+        "route": "text",
+        "status": "partial",
+        "omitted": 12,
+        "budget": 3000,
+        "sourceLines": 60,
+        "duplicateSourceLines": 0,
+        "ranges": [
+          {
+            "path": "PRD-126-Isolated-Factory-Execution-And-Evidence.md",
+            "start": 10,
+            "end": 25
+          },
+          {
+            "path": "Bahulam-Code-Agent-Factory-Architecture.md",
+            "start": 277,
+            "end": 278
+          },
+          {
+            "path": "PRD-122-Bahulam-Autonomous-Agent-Factory-Master.md",
+            "start": 23,
+            "end": 24
+          },
+          {
+            "path": "Bahulam-Code-Agent-Factory-Architecture.md",
+            "start": 471,
+            "end": 474
+          },
+          {
+            "path": "PRD-122-Bahulam-Autonomous-Agent-Factory-Master.md",
+            "start": 17,
+            "end": 22
+          },
+          {
+            "path": "Bahulam-Code-Agent-Factory-Architecture.md",
+            "start": 520,
+            "end": 527
+          },
+          {
+            "path": "PRD-122-Addendum-SelfHosted-Stack.md",
+            "start": 61,
+            "end": 70
+          },
+          {
+            "path": "Bahulam-Code-Agent-Factory-Architecture.md",
+            "start": 245,
+            "end": 256
+          }
+        ]
+      }
+    }
+  ]
+}

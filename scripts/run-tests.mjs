@@ -48,8 +48,9 @@ const SKIPPED = new Map([
 
 // ── Unit tests ───────────────────────────────────────────────────────────────
 // Self-contained: no network, no spawned long-running processes, no auth tokens.
-// Must pass on any contributor machine with `node >= 18` and `npm install`.
+// Must pass on any contributor machine with Node 22.21+ and `npm install`.
 const UNIT_TESTS = [
+    'src/context/v2/workspace-search.test.mjs',
     'test/test-display-payload-store.mjs',
     'test/test-rust-attachment-previews.mjs',
     'test/test-rust-interactions.mjs',
