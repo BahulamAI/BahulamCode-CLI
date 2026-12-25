@@ -65,6 +65,7 @@ function targetName(target) {
 }
 
 function resolveAgentBySlug(slug, ctx) {
+  if (slug?.startsWith('plugin:')) return ctx.toolExecutor?.findAgent?.(slug) || null;
   return (ctx.listRunnables?.() || []).find(agent => agent.slug === slug) || null;
 }
 
@@ -76,6 +77,7 @@ function resolveAgentBySlug(slug, ctx) {
  */
 function resolveTarget(target, ctx) {
   const raw = typeof target === 'string' ? String(target || '').trim() : '';
+  if (raw.startsWith('plugin:')) return resolveTarget({ kind: 'agent', slug: raw }, ctx);
   const prefixed = raw.match(/^(agent|workflow):(.+)$/);
   const typed = typeof target === 'object' && target?.kind
     ? target

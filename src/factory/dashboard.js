@@ -6,9 +6,16 @@ const taskStates = { 'task.submitted': 'Queued', 'task.started': 'Working', 'tas
 const labels = { 'task.submitted': 'Task submitted', 'task.started': 'Execution started', 'task.authorized': 'Dispatch authorized',
     'task.completed': 'Task completed', 'task.failed': 'Task failed', 'task.canceled': 'Task canceled', 'handoff.sent': 'Handoff sent',
     'handoff.returned': 'Worker result received', 'handoff.failed': 'Handoff failed', 'tool.started': 'Tool started', 'tool.finished': 'Tool finished',
+    'subagent.authorized': 'Subagent authorized by Control Plane', 'tool.authorized': 'Plugin tool authorized',
+    'subagent.started': 'Subagent started', 'subagent.completed': 'Subagent completed', 'subagent.failed': 'Subagent failed',
+    'subagent.canceled': 'Subagent canceled',
+    'review.step': 'Review step updated', 'review.evidence': 'Pinned evidence received', 'review.result': 'Review evidence recorded',
+    'review.planning': 'Planning review from prompt', 'review.planned': 'Review plan ready',
+    'review.requested': 'Docs worker requested backend evidence', 'review.resumed': 'Docs worker resumed with backend evidence',
+    'review.synthesized': 'Review synthesized', 'review.blocked': 'Review synthesis blocked',
     'model.response': 'Model responded', 'sandbox.started': 'Sandbox execution started', 'sandbox.finished': 'Sandbox execution finished',
     'context.instructions': 'Agent instructions provided', 'context.document': 'Instruction or skill file activity' };
-const failures = new Set(['Failed', 'Canceled']);
+const failures = new Set(['Failed', 'Canceled', 'Interrupted']);
 let state = { agents: [], events: [] };
 let viewState = state;
 let controlPlaneInventory = null;
@@ -304,7 +311,8 @@ function renderTaskResult(panel, data) {
         panel.replaceChildren(node('p', message, 'muted'));
         return;
     }
-    panel.replaceChildren(node('p', data.contextId ? `A2A context ${data.contextId}` : 'Task found in the live store.', 'muted'));
+    panel.replaceChildren(node('p', data.source === 'journal' ? 'Recovered from Workbench history.'
+        : data.contextId ? `A2A context ${data.contextId}` : 'Task found in the live store.', 'muted'));
     if (!data.artifacts.length) panel.append(node('p', 'The live task has no result artifact.'));
     for (const artifact of data.artifacts) {
         panel.append(node('h4', artifact.name || 'Result'), node('code', artifact.id || ''),
@@ -316,7 +324,7 @@ function renderTaskResult(panel, data) {
 function resultLookup(record, event) {
     const output = node('div', '', 'artifact-preview');
     const key = `${event.agentId}:${event.taskId}`;
-    const button = node('button', 'Read live result', 'lookup-button');
+    const button = node('button', 'Read result', 'lookup-button');
     button.type = 'button';
     button.addEventListener('click', async () => {
         button.disabled = true;
@@ -352,7 +360,9 @@ function renderTaskContext(events) {
         const terminal = rows.findLast(row => ['task.completed', 'task.failed', 'task.canceled'].includes(row.kind));
         const duration = started && terminal ? (Date.parse(terminal.time) - Date.parse(started.time)) / 1000 : null;
         const stateRow = rows.findLast(row => taskStates[row.kind]);
-        const status = stateRow ? taskStates[stateRow.kind] : 'Observed';
+        const currentProcess = viewState.events.findLast(event => event.kind === 'agent.online' && event.agentId === first.agentId);
+        const interrupted = !terminal && currentProcess && currentProcess.processInstanceId !== first.processInstanceId;
+        const status = interrupted ? 'Interrupted' : stateRow ? taskStates[stateRow.kind] : 'Observed';
         const record = node('article', '', 'task-record');
         const heading = node('div', '', 'task-record-head');
         heading.append(node('h3', displayName(first.agentId)), badge(status, failures.has(status) ? 'error' : ''));
@@ -361,6 +371,16 @@ function renderTaskContext(events) {
         record.append(heading, node('p', actions, 'muted'),
             node('p', duration == null ? 'Execution duration pending or unrecorded' : `${duration.toFixed(2)} s elapsed · ${rows.length} logged events`),
             node('p', terminal?.hasArtifact ? 'Result emitted · agent memory (A2A Task → Result artifact)' : 'Result store · agent memory'));
+        const steps = new Map(rows.filter(row => row.stepId).map(row => [row.stepId, row]));
+        if (steps.size) {
+            const list = node('ul', '', 'agent-logs');
+            for (const [id, row] of steps) {
+                const owner = id === 'synthesis' || !row.targetWorkerId ? displayName(first.agentId) : displayName(row.targetWorkerId);
+                const waiting = ['queued', 'waiting'].includes(row.state) && row.dependsOn?.length ? ` · Waiting for ${row.dependsOn.join(', ')}` : '';
+                list.append(node('li', `${id} · ${owner} · ${row.state || 'observed'}${waiting}`));
+            }
+            record.append(list);
+        }
         if (terminal?.hasArtifact) resultLookup(record, terminal);
         const logs = node('details', '', 'agent-logs');
         logs.dataset.taskId = first.taskId;
@@ -414,14 +434,19 @@ function showDetails(event) {
     if (!event) { panel.replaceChildren(node('p','Select an event to inspect its recorded details.','empty')); return; }
     const fields = {
         'A2A task':event.taskId, 'Parent task':event.parentTaskId, 'Child task':event.childTaskId, Agent:event.agentId,
-        'Agent process':event.processInstanceId, 'Target worker':event.targetWorkerId, Mode:event.mode, State:event.state || taskStates[event.kind],
-        'Control Plane run':event.runId, 'Control Plane task':event.controlTaskId, Attempt:event.attemptId,
+        'Agent process':event.processInstanceId, 'Target worker':event.targetWorkerId, 'Agent target':event.agentTarget, Mode:event.mode, State:event.state || taskStates[event.kind],
+        'Run ID':event.runId, 'Control Plane task':event.controlTaskId, Attempt:event.attemptId,
         Tool:event.tool, 'Tool call':event.callId, 'Tool succeeded':event.success, 'Duration (ms)':event.durationMs,
         'Requested model':event.requestedModel, 'Reported model':event.reportedModel,
         'Input tokens':event.inputTokens, 'Output tokens':event.outputTokens, 'Cache read':event.cacheReadTokens, 'Cache write':event.cacheWriteTokens,
-        'Subagent':event.subagent, 'Skill':event.skill, 'MCP server':event.mcpServer,
+        'Subagent':event.subagent, 'Subagent run':event.subagentRunId, 'Parent subagent run':event.parentSubagentRunId,
+        'Skill':event.skill, 'MCP server':event.mcpServer, Plugin:event.plugin,
         'Reported cost':event.kind === 'model.response' ? (Number.isFinite(event.costUsd) ? money.format(event.costUsd) : 'Not reported') : undefined,
         'Sandbox ID':event.sandboxId, Revision:event.revision, 'Exit code':event.exitCode, 'Result artifact emitted':event.hasArtifact, Reason:event.reason, Time:event.time,
+        'Evidence path':event.evidencePath, 'Evidence SHA-256':event.evidenceHash, 'Evidence matched':event.evidenceMatched,
+        'Evidence checks':event.evidenceCount, 'Unmatched checks':event.missingCount,
+        'Review step':event.stepId, 'Depends on':event.dependsOn?.join(', '), 'Requested by task':event.requestedByTaskId,
+        'Evidence task':event.evidenceTaskId,
         'Journal file':event.journalFile,
         'Artifact ID':event.artifactId, 'File action':event.action, 'File':event.path,
         'Instructions supplied':event.files?.map(file => file.path).join('\n'),

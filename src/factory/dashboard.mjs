@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bahulamHome } from '../core/paths.mjs';
 import { readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
-import { readRecentRunEvents } from './run-journal.mjs';
+import { readRecentRunEvents, readWorkbenchRunState } from './run-journal.mjs';
 import { readWorkbenchPeerToken } from './peer-auth.mjs';
 import { SkillsLoader } from '../skills/loader.mjs';
 import { loadSettings } from '../config/settings.mjs';
@@ -72,14 +72,21 @@ async function availability(cardUrl) {
 }
 
 async function lookupTask(agentId, taskId) {
-    if (!readRecentRunEvents().some(event => event.agentId === agentId && event.taskId === taskId)) {
+    const events = readRecentRunEvents().filter(event => event.agentId === agentId && event.taskId === taskId);
+    if (!events.length) {
         return { status: 'unobserved' };
     }
+    const saved = events.findLast(event => event.kind === 'review.result' && event.result);
+    const unavailable = status => saved ? {
+        status: 'found', source: 'journal', runId: saved.runId, contextId: saved.contextId,
+        artifacts: [{ id: saved.artifactId, name: 'Recorded review evidence', text: JSON.stringify(saved.result, null, 2), truncated: false }],
+    } : { status };
     const agent = readWorkbenchRegistry().find(entry => entry.id === agentId);
-    if (!agent) return { status: 'unregistered' };
-    const url = localCardUrl(agent.agent_card_url);
+    if (!agent) return unavailable('unregistered');
+    const route = events[0].mode === 'managed' ? 'managed' : 'local';
+    const url = localCardUrl(agent.routes?.[route] || agent.agent_card_url);
     const token = readWorkbenchPeerToken();
-    if (!url || !token) return { status: 'unavailable' };
+    if (!url || !token) return unavailable('unavailable');
     try {
         const response = await fetch(url.origin, {
             method: 'POST',
@@ -88,18 +95,18 @@ async function lookupTask(agentId, taskId) {
             redirect: 'error',
             signal: AbortSignal.timeout(2500),
         });
-        if (!response.ok) return { status: 'unavailable' };
+        if (!response.ok) return unavailable('unavailable');
         const { result, error } = await response.json();
-        if (error?.code === -32001) return { status: 'missing' };
-        if (result?.id !== taskId) return { status: 'unavailable' };
+        if (error?.code === -32001) return unavailable('missing');
+        if (result?.id !== taskId) return unavailable('unavailable');
         const artifacts = (result.artifacts ?? []).slice(0, 10).map(artifact => {
             const output = (artifact.parts ?? []).map(part => part.text ?? part.content?.value)
                 .filter(value => typeof value === 'string').join('\n');
             return { id: artifact.artifactId, name: artifact.name, text: output.slice(0, 12000), truncated: output.length > 12000 };
         });
-        return { status: 'found', contextId: result.contextId, artifacts };
+        return artifacts.length || !saved ? { status: 'found', contextId: result.contextId, artifacts } : unavailable('missing');
     } catch {
-        return { status: 'unavailable' };
+        return unavailable('unavailable');
     }
 }
 
@@ -140,6 +147,13 @@ export async function runWorkbenchDashboard(args = []) {
             if (requestUrl.pathname === '/api/workbench/task') {
                 const data = await lookupTask(requestUrl.searchParams.get('agent'), requestUrl.searchParams.get('id'));
                 res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+            } else if (requestUrl.pathname === '/api/workbench/run') {
+                const runId = requestUrl.searchParams.get('id');
+                if (!runId || !/^[a-zA-Z0-9_.:@+-]{1,160}$/.test(runId)) {
+                    res.writeHead(400).end();
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(readWorkbenchRunState(runId)));
             } else if (requestUrl.pathname === '/api/control-plane/workbench') {
                 const config = readWorkstationConfig();
                 if (config.control_plane?.enabled !== true) {

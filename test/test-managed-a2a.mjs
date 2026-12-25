@@ -14,6 +14,83 @@ const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', ()
 const close = server => new Promise(resolve => server.close(resolve));
 const agentCard = port => `http://127.0.0.1:${port}/.well-known/agent-card.json`;
 
+test('retrieval synthesis preserves the bounded worker handoff and child task receipt', async t => {
+    const home = await fs.mkdtemp(path.join(tmpdir(), 'bahulam-synthesis-merge-'));
+    const originalCwd = process.cwd();
+    const previousEnv = { ...process.env };
+    const servers = [];
+    t.after(async () => {
+        process.chdir(originalCwd);
+        for (const name of ['BAHULAM_HOME', 'B0_TOKEN', 'BAHULAM_GATEWAY_URL']) {
+            if (previousEnv[name] === undefined) delete process.env[name];
+            else process.env[name] = previousEnv[name];
+        }
+        await Promise.all(servers.filter(server => server.listening).map(close));
+        await fs.rm(home, { recursive: true, force: true });
+    });
+    let modelCalls = 0;
+    const revision = 'a'.repeat(40);
+    const gateway = createServer((req, res) => {
+        req.resume();
+        const content = ++modelCalls === 1
+            ? JSON.stringify({ engine: 'v2', revision, evidence: [{ path: 'README.md', text: 'Pinned evidence' }] })
+            : 'Synthesis from pinned evidence.';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
+    });
+    servers.push(gateway);
+    process.env.BAHULAM_HOME = home;
+    process.env.B0_TOKEN = 'fixture-gateway-token';
+    process.env.BAHULAM_GATEWAY_URL = `http://127.0.0.1:${await listen(gateway)}/v1`;
+    ensureWorkbenchPeerToken();
+    const entries = [];
+    for (const id of ['orchestrator', 'retrieval-worker']) {
+        const reserved = createServer();
+        const port = await listen(reserved);
+        await close(reserved);
+        const root = path.join(home, id);
+        await fs.mkdir(path.join(root, '.bahulam', 'agents'), { recursive: true });
+        if (id !== 'orchestrator') {
+            await fs.writeFile(path.join(root, '.bahulam', 'agents', 'worker.json'), JSON.stringify({
+                name: 'worker', description: 'Fixture evidence worker', prompt: 'Return pinned evidence.', tools: ['read_file'],
+            }));
+        }
+        entries.push({ id, project_root: await fs.realpath(root), port, agent_card_url: agentCard(port),
+            kind: id === 'orchestrator' ? 'orchestrator' : 'repository' });
+    }
+    await fs.writeFile(path.join(home, 'factory', 'agent-registry.json'), JSON.stringify({ agents: entries }));
+    const requests = [];
+    for (const entry of entries) {
+        process.chdir(entry.project_root);
+        const server = await runA2AServer({ agent: entry.kind === 'repository' ? 'worker' : 'orchestrator',
+            local: true, port: entry.port,
+            retrievalSynthesis: entry.kind === 'orchestrator' ? 'retrieval-worker' : null, emit() {} });
+        servers.push(server);
+        if (entry.kind === 'repository') server.prependListener('request', req => {
+            if (req.method !== 'POST') return;
+            let body = '';
+            req.on('data', chunk => { body += chunk; });
+            req.on('end', () => { requests.push(JSON.parse(body)); });
+        });
+    }
+    const endpoint = entries[0].agent_card_url;
+    const output = await RemoteTriggerTool.call({ endpoint, task: 'Explain the evidence',
+        protocol: 'a2a', delegateTo: 'retrieval-worker', timeout: 15_000 });
+    assert.doesNotMatch(output, /^A2A error:/);
+    const result = JSON.parse(output.slice(output.indexOf('{')));
+    assert.equal(result.answer, 'Synthesis from pinned evidence.');
+    assert.equal(result.revision, revision);
+    assert.ok(result.workerTaskId);
+    const send = requests.find(request => request.params?.message);
+    assert.ok(send, 'the trusted worker receives a real HTTP A2A request');
+    assert.deepEqual(Object.keys(send.params.message.metadata), ['workbenchParentTaskId']);
+    assert.equal(modelCalls, 2);
+    const denied = await RemoteTriggerTool.call({ endpoint, task: 'Explain the evidence',
+        protocol: 'a2a', delegateTo: 'another-worker', timeout: 15_000 });
+    assert.match(denied, /Only the trusted retrieval worker/);
+    assert.equal(modelCalls, 2);
+});
+
 test('managed Workbench registers peers, approves delegation and reports correlated events', async () => {
     const home = await fs.mkdtemp(path.join(tmpdir(), 'bahulam-managed-test-'));
     const originalCwd = process.cwd();

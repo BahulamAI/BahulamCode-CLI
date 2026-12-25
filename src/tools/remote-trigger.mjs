@@ -39,6 +39,7 @@ export const RemoteTriggerTool = {
                 enum: ['http', 'a2a'],
                 description: 'Remote protocol. Use a2a for Bahulam agents; http preserves the legacy generic endpoint behavior.',
             },
+            structured: { type: 'boolean', description: 'Return the receiving agent’s structured Workbench handoff when available.' },
         },
         required: ['task'],
     },
@@ -54,7 +55,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, onEvent: input.onEvent, signal: input.signal });
+            return callA2AAgent({ ...input, endpoint, timeoutMs: input.timeout || 300000, fireAndForget: input.async });
         }
 
         try {
@@ -99,7 +100,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls, onEvent, signal }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, runId, structured, onTask, onUsage, onToolCalls, onHandoff, onEvent, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -119,6 +120,8 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
     const messageId = randomUUID();
     const toAgent = registeredSlugFor(target, 'worker');
     const fromAgent = 'orchestrator';
+    let client;
+    let acceptedTaskId;
     // GAP-09: D_a2a_message for the outgoing delegation (display/transcript only).
     publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
         message_id: messageId,
@@ -147,7 +150,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         const factoryOptions = ClientFactoryOptions.createFrom(ClientFactoryOptions.default, overrides);
         if (dispatchRef) factoryOptions.transports = overrides.transports;
         const factory = new ClientFactory(factoryOptions);
-        const client = await factory.createFromUrl(target.origin, target.pathname);
+        client = await factory.createFromUrl(target.origin, target.pathname);
         const messagePayload = Message.fromJSON({
             messageId: randomUUID(),
             role: Role.ROLE_USER,
@@ -157,6 +160,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
                 ...(operation && { workbenchOperation: operation }),
                 ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
                 ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
+                ...(localHost && runId && { workbenchRunId: runId }),
             },
         });
 
@@ -173,6 +177,8 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
             for await (const resp of client.sendMessageStream({ message: messagePayload }, { signal: controller.signal })) {
                 const p = resp?.payload;
                 if (!p) continue;
+                if (p.$case === 'task') acceptedTaskId = p.value?.id || acceptedTaskId;
+                if (p.$case === 'statusUpdate') acceptedTaskId = p.value?.taskId || acceptedTaskId;
                 if (p.$case === 'task') finalTask = p.value;
                 else if (p.$case === 'message') finalMessage = p.value;
                 else if (p.$case === 'artifactUpdate') {
@@ -196,6 +202,10 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         }
         const taskResult = result?.task || result;
         onTask?.({ childTaskId: taskResult?.id, state: TaskState[taskResult?.status?.state] });
+        const handoff = taskResult?.artifacts?.find(artifact => artifact.metadata?.workbench_handoff)?.metadata.workbench_handoff;
+        if (handoff) {
+            try { onHandoff?.(handoff); } catch { /* observer must never fail the reply */ }
+        }
 
         if (fireAndForget) {
             const taskId = result?.task?.id || result?.id || 'accepted';
@@ -216,8 +226,12 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
             to_agent: fromAgent,
             payload_json: JSON.stringify({ reply: summary.text }),
         }));
-        return summary.text;
+        return structured === true && handoff ? handoff : summary.text;
     } catch (err) {
+        if (signal?.aborted && localHost && !dispatchRef && acceptedTaskId) {
+            try { await client.cancelTask({ id: acceptedTaskId, tenant: '', metadata: undefined }, { signal: AbortSignal.timeout(1500) }); }
+            catch { /* A disconnected worker may already have finished or stopped. */ }
+        }
         return `A2A error: ${signal?.aborted ? 'canceled' : err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
     } finally {
         clearTimeout(timeout);
@@ -283,7 +297,9 @@ function isRegisteredA2AEndpoint(endpoint) {
                 return url.href.replace(/\/$/, '');
             } catch { return ''; }
         };
-        return readWorkbenchRegistry().some(agent => normalize(agent.agent_card_url) === normalize(endpoint));
+        const destination = normalize(endpoint);
+        return Boolean(destination) && readWorkbenchRegistry().some(agent =>
+            [agent.agent_card_url, agent.routes?.local, agent.routes?.managed].some(route => normalize(route) === destination));
     } catch {
         return false;
     }

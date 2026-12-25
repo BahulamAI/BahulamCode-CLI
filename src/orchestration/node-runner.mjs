@@ -88,8 +88,8 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     toolAllowlist,
     onModelUsage: ctx.onModelUsage,
     directMaxOutputTokens: ctx.directMaxOutputTokens,
+    signal: options.signal,
   });
-  if (options.signal) options.signal.addEventListener('abort', () => localAgent.cancel?.(), { once: true });
 
   const projectContext = loadProjectContext({ cwd: ctx.cwd || process.cwd() });
   ctx.onInstructionFiles?.(projectContext.files.filter(file => file.label === 'AGENTS.md' && file.content));

@@ -6,6 +6,8 @@
  * where the request must finish before the agent loop can continue.
  */
 
+import { setTimeout as wait } from 'node:timers/promises';
+
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529]);
 const NETWORK_CODES = new Set([
   'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT',
@@ -31,10 +33,6 @@ export function isRetryableStatus(status) {
 function retryDelay(attempt, base, max) {
   const exponential = Math.min(max, base * (2 ** Math.max(0, attempt - 1)));
   return Math.min(max, Math.round(exponential * (0.8 + Math.random() * 0.4)));
-}
-
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 export class RequestError extends Error {
@@ -63,11 +61,13 @@ export async function fetchWithRetry(url, options = {}, {
   let attempt = 0;
 
   while (true) {
+    options.signal?.throwIfAborted();
     attempt++;
     let response;
     try {
       response = await fetchImpl(url, options);
     } catch (error) {
+      options.signal?.throwIfAborted();
       if (!isNetworkError(error) || attempt > retries + 1) {
         throw new RequestError(
           `Network request failed after ${attempt} attempt${attempt === 1 ? '' : 's'}: ${error?.message || error}`,
@@ -76,7 +76,7 @@ export async function fetchWithRetry(url, options = {}, {
       }
       const delayMs = retryDelay(attempt, baseDelayMs, maxDelayMs);
       onRetry?.({ attempt, delayMs, reason: 'network', error });
-      await wait(delayMs);
+      await wait(delayMs, undefined, { signal: options.signal });
       continue;
     }
 
@@ -89,7 +89,7 @@ export async function fetchWithRetry(url, options = {}, {
     try { response.body?.cancel?.(); } catch {}
     const delayMs = retryDelay(attempt, baseDelayMs, maxDelayMs);
     onRetry?.({ attempt, delayMs, reason: `http_${response.status}`, status: response.status });
-    await wait(delayMs);
+    await wait(delayMs, undefined, { signal: options.signal });
   }
 }
 

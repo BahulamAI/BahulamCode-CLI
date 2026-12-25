@@ -158,6 +158,8 @@ const UNIT_TESTS = [
 const INTEGRATION_TESTS = [
     'test/test-workbench-health.mjs',
     'test/test-managed-a2a.mjs',
+    'test/test-index-storage.mjs',
+    'test/test-workbench-review-a2a.mjs',
     'test/test-tui-capabilities.mjs', // requires the compiled Rust binary
     'test/test-followup-repl.mjs',
     'test/test-socket-server.mjs',

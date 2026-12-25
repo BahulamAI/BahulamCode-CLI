@@ -23,6 +23,7 @@ import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { orchestratorAgentPort } from '../factory/workbench-routes.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
+import { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } from './prompt-review.mjs';
 import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
 
 const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7', '8'];
@@ -110,7 +111,7 @@ export function extractAnswer(result) {
  * Synthesize a completed NL turn into the store: USER + A2A request/response
  * + I_run, so V3 (run flow) and V7 (result) render the message's orchestration.
  */
-export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null, toolCalls = 0 }) {
+export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null, toolCalls = 0, runId = randomUUID() }) {
     const messageId = randomUUID();
     const ts = nowIso();
     apply(store, { kind: KIND.USER, text: task, source: 'session', ts });
@@ -118,7 +119,7 @@ export function applyTurn(store, { task, answer, repoName, terminalReason = 'suc
     apply(store, { kind: KIND.A2A, response_to_message_id: messageId, status: terminalReason === 'fail' ? 'failed' : 'completed', summary: answer, ts });
     apply(store, {
         kind: KIND.RUN,
-        run_id: randomUUID(),
+        run_id: runId,
         terminal_reason: terminalReason,
         exit_code: terminalReason === 'fail' ? 1 : 0,
         task_summary: repoName ? `${repoName}: ${task}` : task,
@@ -250,6 +251,23 @@ export async function runWorkbenchSession() {
     feedRegEvents(store, registry, repos);
 
     const delegate = async (trimmed, onStatus = () => {}, signal = null) => {
+        if (isWorkbenchReviewPrompt(trimmed)) {
+            onStatus('Planning multi-repo review via the Workbench orchestrator…');
+            let result;
+            let usage = null;
+            let toolCalls = 0;
+            try {
+                result = await runWorkbenchReviewPrompt(trimmed, {
+                    signal, onUsage: value => { usage = value; }, onToolCalls: count => { toolCalls = count; },
+                });
+            } catch (error) {
+                result = { ok: false, answer: error.message };
+            }
+            if (signal?.aborted) return false;
+            applyTurn(store, { task: trimmed, answer: result.answer, repoName: 'Multi-repo review',
+                terminalReason: result.ok ? 'success' : 'fail', runId: result.runId, usage, toolCalls });
+            return { ok: result.ok, answer: result.answer, repoName: 'Multi-repo review' };
+        }
         let worker = primaryWorker;
         let task = trimmed;
         const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);

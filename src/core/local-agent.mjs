@@ -65,6 +65,11 @@ function toOpenAITool(tool) {
     };
 }
 
+function toolResultText(content) {
+    if (content !== null && typeof content === 'object') return JSON.stringify(content);
+    return String(content ?? '');
+}
+
 export function toOpenAIMessage(message) {
     if (message.role === 'assistant' && Array.isArray(message.content)) {
         const text = message.content
@@ -96,12 +101,12 @@ export function toOpenAIMessage(message) {
             return results.map(block => ({
                 role: 'tool',
                 tool_call_id: block.tool_use_id,
-                content: String(block.content || ''),
+                content: toolResultText(block.content),
             }));
         }
     }
 
-    if (message.role === 'tool' && message.tool_call_id) return { role: 'tool', tool_call_id: message.tool_call_id, content: message.content };
+    if (message.role === 'tool' && message.tool_call_id) return { role: 'tool', tool_call_id: message.tool_call_id, content: toolResultText(message.content) };
     if (message.role === 'assistant' && message.tool_calls) return { role: 'assistant', tool_calls: message.tool_calls, content: message.content };
     return { role: message.role, content: message.content };
 }
@@ -349,11 +354,13 @@ export class LocalAgent {
         summarizerModel = null,
         onModelUsage = null,
         directMaxOutputTokens = null,
+        signal,
     }) {
         this.apiKey = apiKey;
         this.openRouterKey = openRouterKey;
         this.gatewayUrl = (gatewayUrl || '').replace(/\/+$/, '');
         this.gatewayToken = gatewayToken;
+        this.signal = signal;
         this.routePreference = routePreference;
         this.keyFromEnv = keyFromEnv;
         this.product = product;
@@ -495,7 +502,7 @@ export class LocalAgent {
         });
 
         for (let i = 0; i < this.maxTurns; i++) {
-            if (this._cancelled) {
+            if (this._cancelled || this.signal?.aborted) {
                 yield { type: 'cancelled', data: { reason: 'User cancelled' } };
                 return;
             }
@@ -528,7 +535,7 @@ export class LocalAgent {
                 applyReduction(reduction);
                 yield { type: 'summarize', data: reduction.event };
             }
-            if (this._cancelled) {
+            if (this._cancelled || this.signal?.aborted) {
                 yield { type: 'cancelled', data: { reason: 'User cancelled' } };
                 return;
             }
@@ -537,6 +544,10 @@ export class LocalAgent {
             try {
                 response = await this._callLLM(systemPrompt, messages, tools);
             } catch (err) {
+                if (this.signal?.aborted) {
+                    yield { type: 'cancelled', data: { reason: 'User cancelled' } };
+                    return;
+                }
                 const errorData = requestErrorData(err, {
                     phase: this.gatewayUrl ? 'gateway' : 'provider',
                     provider: this.gatewayUrl ? 'bahulam-gateway' : 'direct-provider',
@@ -565,6 +576,10 @@ export class LocalAgent {
             const toolResults = [];
 
             for (const block of content) {
+                if (this.signal?.aborted) {
+                    yield { type: 'cancelled', data: { reason: 'User cancelled' } };
+                    return;
+                }
                 if (block.type === 'text') {
                     yield { type: 'content', data: { text: block.text } };
                     assistantContent.push(block);
@@ -595,7 +610,7 @@ export class LocalAgent {
                             ? await this.approvalManager.check(name, input || {}, false, { source: 'local-agent' })
                             : { approved: true };
                         result = approval?.approved
-                            ? await this.toolExecutor.execute(name, input || {})
+                            ? await this.toolExecutor.execute(name, input || {}, { signal: this.signal })
                             : { success: false, output: `Tool call not approved: ${approval?.reason || name}` };
                     } catch (err) {
                         result = { success: false, output: `Error: ${err.message}` };
@@ -636,7 +651,7 @@ export class LocalAgent {
                     assistantContent.push(block);
                     toolResults.push({
                         tool_use_id: id,
-                        content: result.output || JSON.stringify(result),
+                        content: toolResultText(result.output ?? result),
                         ...(result.success === false ? { is_error: true } : {}),
                     });
                 }
@@ -686,6 +701,14 @@ export class LocalAgent {
                 usage: _buildLocalUsageEnvelope(usageTotals),
             },
         };
+    }
+
+    /** A single tool-free completion, without an agent loop or repository context. */
+    async completeText(systemPrompt, instruction) {
+        const response = await this._callLLM(systemPrompt, [{ role: 'user', content: instruction }], []);
+        if (response.content.some(part => part.type !== 'text')) throw new Error('Expected a text-only model response.');
+        this.onModelUsage?.({ requestedModel: this.model, reportedModel: response.reportedModel, usage: response.usage, cache: response.cache });
+        return response.content.map(part => part.text).join('').trim();
     }
 
     async _callLLM(systemPrompt, messages, tools, modelOverride = this.model) {
@@ -761,6 +784,7 @@ export class LocalAgent {
         try {
             resp = await fetchWithRetry(url, {
                 method: 'POST',
+                signal: this.signal,
                 headers,
                 body: JSON.stringify(body),
             });
@@ -814,6 +838,7 @@ export class LocalAgent {
 
         const resp = await fetchWithRetry('https://api.anthropic.com/v1/messages', {
             method: 'POST',
+            signal: this.signal,
             headers: {
                 'x-api-key': this.apiKey,
                 'anthropic-version': '2023-06-01',
@@ -848,6 +873,7 @@ export class LocalAgent {
         ];
         const resp = await fetchWithRetry(`${base}/chat/completions`, {
             method: 'POST',
+            signal: this.signal,
             headers: {
                 'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
                 'Content-Type': 'application/json',
@@ -944,6 +970,7 @@ export class LocalAgent {
 
         const resp = await fetchWithRetry('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
+            signal: this.signal,
             headers,
             body: JSON.stringify({
                 model,
