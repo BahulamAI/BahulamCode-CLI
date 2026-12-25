@@ -1,0 +1,151 @@
+{
+  "revision": "43c3986b929703baa8f71c930d1a03675bf69602",
+  "repository": "bahulam-code",
+  "tokenBudget": 3000,
+  "tokenizer": {
+    "name": "BAAI/bge-small-en-v1.5",
+    "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    "asset_sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "runtime": "node-wordpiece-v1",
+    "serialization": "pinned-line-span-v1"
+  },
+  "methodology": "Same committed source and tokenizer budget. V1 BM25 chunks receive benchmark-only whole-chunk packing; V2 uses its original focused ranking and evidence packing. Each engine retains its native source admission rules.",
+  "limitation": "Retrieval comparison only; no LLM answer-quality or billed-token comparison.",
+  "indexingMs": {
+    "v1": 638.2,
+    "v2": 8681.55
+  },
+  "results": [
+    {
+      "query": "ContextRetriever BM25 index graph symbols",
+      "v1": {
+        "tokens": 2947,
+        "selectedChunks": 7,
+        "elapsedMs": 72.14,
+        "top": [
+          "src/context/graph-indexer.mjs:1:_top_level",
+          "test/test-index-freshness.mjs:1:_top_level",
+          "test/test-graph-index.mjs:257:open",
+          "test/test-graph-index.mjs:1:_top_level",
+          "src/factory/indexer.mjs:8:buildProjectIndex"
+        ]
+      },
+      "v2": {
+        "tokens": 2405,
+        "selectedGroups": 2,
+        "elapsedMs": 178.89,
+        "status": "partial",
+        "top": [
+          "src/context/retriever.mjs",
+          "src/core/tool-executor.mjs",
+          "src/context/retriever.mjs"
+        ]
+      }
+    },
+    {
+      "query": "createProjectRetriever knowledge engine default V1 V2",
+      "v1": {
+        "tokens": 2921,
+        "selectedChunks": 6,
+        "elapsedMs": 49.7,
+        "top": [
+          "src/context/knowledge-engine.test.mjs",
+          "src/context/knowledge-engine.mjs",
+          "src/factory/indexer.mjs:1:_top_level",
+          "src/core/index-storage.mjs:8:knowledgeIndexPath",
+          "src/context/v2/admission.test.mjs:1:_top_level"
+        ]
+      },
+      "v2": {
+        "tokens": 2514,
+        "selectedGroups": 3,
+        "elapsedMs": 187.27,
+        "status": "partial",
+        "top": [
+          "src/context/knowledge-engine.mjs",
+          "src/context/knowledge-engine.test.mjs",
+          "src/factory/indexer.mjs",
+          "src/tools/project-overview.mjs"
+        ]
+      }
+    },
+    {
+      "query": "generation store revision publication evidence authorization",
+      "v1": {
+        "tokens": 2882,
+        "selectedChunks": 4,
+        "elapsedMs": 72.53,
+        "top": [
+          "src/context/v2/text.mjs:99:checkActive",
+          "src/context/v2/generation-store.mjs:122:readActive",
+          "src/context/v2/generation-store.mjs:64:readJSON",
+          "src/context/v2/generation-store.mjs:71:latest"
+        ]
+      },
+      "v2": {
+        "tokens": 2421,
+        "selectedGroups": 2,
+        "elapsedMs": 201.21,
+        "status": "partial",
+        "top": [
+          "src/context/v2/code.mjs",
+          "src/context/v2/text.mjs",
+          "src/context/v2/generation-store.mjs"
+        ]
+      }
+    },
+    {
+      "query": "A2A delegated project context evidence synthesis",
+      "v1": {
+        "tokens": 2980,
+        "selectedChunks": 7,
+        "elapsedMs": 63.42,
+        "top": [
+          "src/a2a/serve.mjs:67:registeredAgent",
+          "src/context/v2/owner-run.mjs:95:admission",
+          "src/a2a/serve.mjs:49:runA2AServer",
+          "src/factory/setup.mjs:1:_top_level",
+          "worker/knowledge_v2_worker/historical_text/factory/text/evidence/packing.py:46:_reference"
+        ]
+      },
+      "v2": {
+        "tokens": 2706,
+        "selectedGroups": 2,
+        "elapsedMs": 189.02,
+        "status": "partial",
+        "top": [
+          "src/a2a/serve.mjs",
+          "src/a2a/serve.mjs",
+          "src/a2a/serve.mjs"
+        ]
+      }
+    },
+    {
+      "query": "GraphIndexer imports importers source files",
+      "v1": {
+        "tokens": 2954,
+        "selectedChunks": 5,
+        "elapsedMs": 65.52,
+        "top": [
+          "src/tools/query-code-graph.mjs:40:scopedFile",
+          "src/tools/query-code-graph.mjs:1:_top_level",
+          "worker/knowledge_v2_worker/code_profile.py:250:graph",
+          "src/context/ast-parser.mjs:1:_top_level",
+          "test/test-attachments.mjs:72:runner"
+        ]
+      },
+      "v2": {
+        "tokens": 2551,
+        "selectedGroups": 2,
+        "elapsedMs": 175.55,
+        "status": "partial",
+        "top": [
+          "src/context/retriever.mjs",
+          "test/test-graph-index.mjs",
+          "src/tools/query-code-graph.mjs",
+          "src/context/graph-indexer.mjs"
+        ]
+      }
+    }
+  ]
+}

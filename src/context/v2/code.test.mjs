@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createCodeAdmission } from './admission.mjs';
-import { openV2Code } from './code.mjs';
 import { createProjectRetriever } from '../knowledge-engine.mjs';
 
 const setup = process.env.BAHULAM_TEST_CODE_PROFILE;
@@ -14,6 +13,7 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 test('qualified Code worker matches frozen oracle and publishes isolated generations',
     { skip: !setup, timeout: 180000 }, async () => {
+        const { openV2Code } = await import('../../../worker/reference-code.mjs');
         const config = JSON.parse(fs.readFileSync(setup));
         const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'v2-checkout-')));
         const projectRoot = fs.realpathSync.native(fs.mkdirSync(path.join(temp, 'repo'), { recursive: true }));

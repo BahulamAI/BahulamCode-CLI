@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createCodeAdmission, createCodeRetrievalAdmission } from './admission.mjs';
 import { openV2Code } from './code.mjs';
 import { openV2Text } from './text.mjs';
@@ -34,8 +33,9 @@ function readOwnerProfile(profilePath) {
         || realpathSync.native(process.cwd()) !== projectRoot) {
         throw v2Unsupported('V2 requires the profile outside the canonical admitted current project.');
     }
-    const entry = realpathSync.native(fileURLToPath(new URL('../../../worker/knowledge_v2_worker/__main__.py', import.meta.url)));
-    if (profile.script !== entry) throw v2Unsupported('V2 requires the installed CLI worker entry point.');
+    if (typeof profile.revision !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(profile.revision)) {
+        throw v2Unsupported('V2 requires an exact committed revision.');
+    }
     return profile;
 }
 
@@ -50,8 +50,7 @@ export async function withOwnerTextRun(profilePath, operation, callback) {
         root === projectRoot && operations.includes(granted)
         && (pin === revision || (operation === 'index' && granted === 'retrieve' && pin === previousRevision));
     const session = await openV2Text({ projectRoot, revision, repository: profile.repository,
-        interpreter: profile.interpreter, tools: profile.tools, runtimeDirectory: profile.runtimeDirectory,
-        expectedBuild: profile.expectedBuild, operation, authorize,
+        tools: profile.tools, operation, authorize,
         previousRevision: operation === 'index' ? previousRevision : undefined });
     try {
         return await textRuns.run({ projectRoot, revision, session, retrieve: query =>
@@ -70,7 +69,7 @@ export async function withOwnerAgentRetrieval(profilePath, callback, expectedPro
     }
     const approved = JSON.stringify(profile);
     if (expectedProfile !== undefined && expectedProfile !== approved) {
-        throw v2Unsupported('The original worker owner grant has been revoked.');
+        throw v2Unsupported('The original owner grant has been revoked.');
     }
     const stillAuthorized = () => {
         try { return JSON.stringify(readOwnerProfile(profilePath)) === approved; }
@@ -130,11 +129,9 @@ async function runCode(profile, callback, stillAuthorized) {
             if (root !== projectRoot) throw Object.assign(new Error('Project is outside this V2 owner grant.'),
                 { code: 'ERR_KNOWLEDGE_ENGINE_UNAUTHORIZED_SCOPE' });
         },
-        worker() {
+        codeEngine() {
             opened ??= openV2Code({
-                admission, projectRoot, revision, repository, interpreter: profile.interpreter,
-                script: profile.script, expectedBuild: profile.expectedBuild,
-                tools: profile.tools, runtimeDirectory: profile.runtimeDirectory,
+                admission, projectRoot, revision, repository, tools: profile.tools,
             });
             return opened;
         },
@@ -158,16 +155,16 @@ export function ownerCodeRetriever(root, run) {
     return Object.freeze({
         version: 'v2',
         revision: run.revision,
-        async prepare() { return (await run.worker()).initialization; },
+        async prepare() { return (await run.codeEngine()).initialization; },
         async retrieve(query, options = {}) {
-            const worker = await run.worker();
+            const worker = await run.codeEngine();
             return worker.retrieve(root, run.revision, {
                 query, strategy: 'focused', byteBudget: 12000, ...options,
                 tokenBudget: run.agentRetrieval ? options.tokenBudget ?? 4096 : 4096, delivery: true,
             });
         },
         async graph(operation, file, offset) {
-            return (await run.worker()).graph(root, run.revision, { operation, file, offset });
+            return (await run.codeEngine()).graph(root, run.revision, { operation, file, offset });
         },
     });
 }

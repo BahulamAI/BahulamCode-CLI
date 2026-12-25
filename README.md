@@ -176,6 +176,7 @@ The [Control Plane integration notes](docs/workbench-control-plane-integration.m
 - [Getting started](https://docs.bahulam.ai/getting-started) · [All commands](https://docs.bahulam.ai/code/commands) · [Troubleshooting](https://docs.bahulam.ai/troubleshooting)
 - [Agents and sub-agents](https://docs.bahulam.ai/code/agents) · [Tool approvals](https://docs.bahulam.ai/code/approvals)
 - [Terminal appearance, session behavior, and plugin settings](./docs/terminal-and-plugins.md)
+- [Original Knowledge Engine V2 in the CLI: setup, storage and validation](./docs/knowledge-v2-node.md)
 - [Release and packaging guide](./RELEASE.md) · [Apache 2.0 license](./LICENSE)
 
 To work on the CLI from a source checkout, run `npm ci` and `npm test`. For Rust terminal changes, also run `npm run test:tui`.

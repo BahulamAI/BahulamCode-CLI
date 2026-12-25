@@ -4,7 +4,7 @@ import { openV2Text } from './v2/text.mjs';
 
 export const DEFAULT_KNOWLEDGE_ENGINE_VERSION = 'v1';
 
-// Reserved for the trusted worker owner until Text application activation.
+// Explicit owner selection keeps Text and Code retrieval independently scoped.
 export function openTextProjectContext(projectRoot, { version, ...options } = {}) {
     if (version !== 'v2') {
         throw Object.assign(new Error('Project Context Text requires an explicit V2 selection.'), {

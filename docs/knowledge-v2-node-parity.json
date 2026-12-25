@@ -1,0 +1,80 @@
+{
+  "revision": "43c3986b929703baa8f71c930d1a03675bf69602",
+  "repository": "bahulam-code",
+  "referencePython": "Python 3.12.9",
+  "code": {
+    "fingerprint": true,
+    "chunks": true,
+    "compiler": true,
+    "queries": [
+      {
+        "query": "ContextRetriever BM25 index graph symbols",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2409,
+        "nodeTokens": 2409,
+        "groups": 2
+      },
+      {
+        "query": "generation store revision publication evidence authorization",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2421,
+        "nodeTokens": 2421,
+        "groups": 2
+      },
+      {
+        "query": "A2A delegated project context evidence synthesis",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2706,
+        "nodeTokens": 2706,
+        "groups": 2
+      },
+      {
+        "query": "createProjectRetriever",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2147,
+        "nodeTokens": 2147,
+        "groups": 10
+      },
+      {
+        "query": "GraphIndexer imports importers source files",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2551,
+        "nodeTokens": 2551,
+        "groups": 2
+      }
+    ],
+    "graph": true
+  },
+  "text": {
+    "queries": [
+      {
+        "route": "bm25",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2904,
+        "nodeTokens": 2904
+      },
+      {
+        "route": "fts5",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 2904,
+        "nodeTokens": 2904
+      },
+      {
+        "route": "exact",
+        "equal": true,
+        "differingFields": [],
+        "originalTokens": 317,
+        "nodeTokens": 317
+      }
+    ],
+    "fingerprint": true
+  },
+  "passed": true
+}
