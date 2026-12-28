@@ -273,7 +273,7 @@ let observe = () => {};
                     },
                     ...modelOptions,
                     sessionId: `a2a_${taskId}`,
-                    defaultModel: null,
+                    defaultModel: process.env.BAHULAM_DEFAULT_MODEL || null,
                     cwd,
                     sandbox: sandboxManager ? {
                         manager: sandboxManager,
