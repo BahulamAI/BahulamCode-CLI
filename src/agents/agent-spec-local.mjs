@@ -46,7 +46,7 @@ async function installedCatalog(approvedIds) {
 }
 
 /** Developer-only compilation. Approval is supplied explicitly by the local caller. */
-export async function compileInstalledAgent({ source, cwd, approvedIds }) {
+export async function compileInstalledAgent({ source, cwd, approvedIds, dryRun = false }) {
     const root = await fs.realpath(cwd);
     const filename = await fs.realpath(path.resolve(root, source));
     const logical = relativeTo(root, filename);
@@ -62,6 +62,18 @@ export async function compileInstalledAgent({ source, cwd, approvedIds }) {
         catalog,
         instructions: new Map([[instructionPath, await fs.readFile(instruction, 'utf8')]]),
     });
+    const candidate = { agentId: result.id, definitionHash: result.definitionHash,
+        definitionVersion: definition.metadata.version, json: result.json };
+    return dryRun ? candidate : writeCompiledAgent({ cwd: root, candidate });
+}
+
+export async function writeCompiledAgent({ cwd, candidate }) {
+    const root = await fs.realpath(cwd);
+    const spec = verifyAgentSpec(candidate.json);
+    if (spec.scope.id !== projectHash(root) || spec.metadata.id !== candidate.agentId
+        || spec.definitionHash !== candidate.definitionHash || spec.metadata.version !== candidate.definitionVersion) {
+        throw new Error('Compiled candidate does not match its project or definition identity');
+    }
     const directory = path.join(bahulamHome(), 'factory', 'compiled', projectHash(root));
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const generated = await fs.realpath(directory);
@@ -70,19 +82,29 @@ export async function compileInstalledAgent({ source, cwd, approvedIds }) {
     if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
         throw new Error('Compiled output must live outside the authored agent directory');
     }
-    const artifact = path.join(generated, result.id + '-' + result.definitionHash + '.json');
+    const artifact = path.join(generated, candidate.agentId + '-' + candidate.definitionHash + '.json');
+    const receipt = { artifact, agentId: candidate.agentId, definitionHash: candidate.definitionHash,
+        definitionVersion: candidate.definitionVersion };
+    const existing = await fs.readFile(artifact, 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    });
+    if (existing !== null) {
+        if (existing !== candidate.json) throw new Error('Existing compiled artifact has conflicting contents: ' + artifact);
+        return receipt;
+    }
     const temporary = artifact + '.' + randomUUID() + '.tmp';
-    await fs.writeFile(temporary, result.json, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(temporary, candidate.json, { flag: 'wx', mode: 0o600 });
     try {
         await fs.rename(temporary, artifact);
     } finally {
         await fs.rm(temporary, { force: true });
     }
-    return { artifact, agentId: result.id, definitionHash: result.definitionHash };
+    return receipt;
 }
 
-export async function loadCompiledAgent({ artifact, approvedIds, cwd }) {
-    const spec = verifyAgentSpec(await fs.readFile(artifact, 'utf8'));
+export async function loadCompiledAgent({ artifact, json, approvedIds, cwd }) {
+    const spec = verifyAgentSpec(json ?? await fs.readFile(artifact, 'utf8'));
     if (spec.scope.kind !== 'project' || spec.scope.id !== projectHash(cwd)
         || spec.execution.kind !== 'a2a' || spec.execution.root !== '.' || spec.execution.access !== 'read-only'
         || spec.limits.timeout_seconds > 2147483

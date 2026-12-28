@@ -46,7 +46,10 @@ import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
  */
 
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [] }) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null }) {
+    if (workbenchInstance && (!agentSpec || !/^[a-f0-9-]{36}$/.test(workbenchInstance))) {
+        throw new Error('A Workbench worker instance requires a compiled AgentSpec and a process identity.');
+    }
     if (agentSpec && (!local || agent || workflow || sandboxCompose || controlPlane)) {
         throw new Error('--agent-spec requires a standalone local worker without --agent, --workflow, sandbox or managed mode.');
     }
@@ -74,7 +77,8 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
 let observe = () => {};
     if (local && !workflow && (compiled || ['orchestrator', 'worker'].includes(agent))) {
         try {
-            const discovered = registeredAgent ?? findLocalAgent(agent, port, host, false, compiled?.agent.slug);
+            const discovered = workbenchInstance ? { id: 'repo-' + compiled.spec.scope.id }
+                : registeredAgent ?? findLocalAgent(agent, port, host, false, compiled?.agent.slug);
             observe = createRunJournal(discovered.id, managed ? 'managed' : sandboxCompose ? 'sandbox' : 'local');
         } catch {
             // Unregistered local servers can continue without a Workbench journal.
@@ -301,10 +305,23 @@ let observe = () => {};
         if (!ready) return res.sendStatus(503);
         next();
     });
+    if (local && !managed) {
+        app.get('/_bahulam/workbench/ready', (_req, res) => res.json({
+            instance: workbenchInstance, definitionHash: compiled?.spec.definitionHash ?? null,
+        }));
+        if (workbenchInstance) {
+            app.post('/_bahulam/workbench/retire', (req, res) => {
+                if (req.get('X-Bahulam-Worker-Instance') !== workbenchInstance) return res.sendStatus(409);
+                res.once('finish', () => server.close());
+                return res.sendStatus(204);
+            });
+        }
+    }
     app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication }));
 
+    let server;
     return new Promise((resolve, reject) => {
-        const server = app.listen(port, host, async () => {
+        server = app.listen(port, host, async () => {
             if (managed) {
                 try {
                     const identity = await managed.register();
@@ -699,6 +716,10 @@ export async function main(argv = process.argv.slice(2)) {
         else if (a === '--agent-spec') {
             opts.agentSpec = argv[++i];
             if (!opts.agentSpec || opts.agentSpec.startsWith('--')) throw new Error('--agent-spec requires a compiled JSON path.');
+        }
+        else if (a === '--workbench-instance') {
+            opts.workbenchInstance = argv[++i];
+            if (!opts.workbenchInstance) throw new Error('--workbench-instance requires a process identity.');
         }
         else if (a === '--approve-tool') {
             const tool = argv[++i];

@@ -8,6 +8,7 @@ import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs'
 import { buildProjectIndex } from './indexer.mjs';
 import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
 import { startGeneratedAgents } from '../sandbox/agent-boot.mjs';
+import { activateCompiledWorker, prepareCompiledWorker, probeProfileAgent, withCompiledInitLock } from './compiled-worker.mjs';
 import { updateRegistryRow, writeAgentRegistry, defaultRegistryPath } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath, SANDBOX_MODES } from './workstation-config.mjs';
@@ -47,6 +48,10 @@ async function isPortInUse(port, host = '127.0.0.1', timeoutMs = 500) {
 
 export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
+    return opts.agentSpecSource && !opts.dryRun ? withCompiledInitLock(() => initializeWorkbench(opts)) : initializeWorkbench(opts);
+}
+
+async function initializeWorkbench(opts) {
     const cwd = path.resolve(opts.dir || process.cwd());
     const configPath = workstationConfigPath();
     const workstationConfig = readWorkstationConfig({ filePath: configPath });
@@ -63,6 +68,13 @@ export async function runWorkbenchInit(args = []) {
         ? null
         : (sandboxSettings.compose_dir ? path.resolve(sandboxSettings.compose_dir) : findDeployDir(cwd));
     const summary = { steps: {}, composeDir, projectDir: cwd };
+    const compiledWorker = opts.agentSpecSource && await prepareCompiledWorker({
+        cwd, source: opts.agentSpecSource, approvedIds: opts.approvedTools, dryRun: opts.dryRun,
+    });
+    if (compiledWorker) {
+        summary.steps['compiled-definition'] = { ok: true, agentId: compiledWorker.agentId,
+            definitionHash: compiledWorker.definitionHash, artifact: compiledWorker.artifact };
+    }
 
     const workstationHostPort = sandboxSettings.port || opensandboxHostPort();
     const initialHealth = sandboxMode !== 'disabled' && !opts.dryRun
@@ -101,7 +113,8 @@ export async function runWorkbenchInit(args = []) {
     let peerIssued = null;
     let setupResult = null;
     if (!opts.skipSetup) {
-        const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun, mode: workbenchMode });
+        const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun, mode: workbenchMode,
+            compiledWorker: Boolean(compiledWorker), requestedOrchestratorPort: opts.orchestratorPort });
         setupResult = r;
         if (!opts.dryRun) {
             const outcome = ensureWorkbenchPeerToken();
@@ -202,7 +215,8 @@ export async function runWorkbenchInit(args = []) {
         if (workerPort == null) throw new Error('Starting A2A agents requires the completed setup step.');
         const boot = await startGeneratedAgents({
             workerPort,
-            orchestratorPort: orchestratorAgentPort(workbenchMode),
+            orchestratorPort: setupResult.orchestratorPort,
+            ...(compiledWorker ? { skipWorker: true, probe: probeProfileAgent } : {}),
             orchestratorCwd: os.tmpdir(),
             workerCwd: cwd,
             extraArgs: ['--local', ...(controlPlaneEnabled ? ['--control-plane'] : [])],
@@ -222,7 +236,11 @@ export async function runWorkbenchInit(args = []) {
                 if (touched) writeAgentRegistry(registry, defaultRegistryPath());
             } catch { /* registry status write is best-effort; never fails init */ }
         }
-        summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses };
+        const worker = compiledWorker && await activateCompiledWorker({ setup: setupResult, candidate: compiledWorker,
+            approvedIds: opts.approvedTools });
+        if (worker) agentsStarted++;
+        summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses,
+            ...(worker ? { compiledWorker: worker } : {}) };
     }
     summary.a2aAgentsStarted = agentsStarted === agentsTotal;
 
@@ -278,7 +296,7 @@ export async function runWorkbenchInit(args = []) {
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false, local: false };
+    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false, local: false, agentSpecSource: null, approvedTools: [], orchestratorPort: null };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
@@ -294,6 +312,18 @@ function parseArgs(args) {
         else if (a === '--start-agents') opts.skipAgents = false;
         else if (a === '--control-plane' || a === '--managed') opts.controlPlane = true;
         else if (a === '--local') opts.local = true;
+        else if (a === '--agent-spec-source' || a === '--approve-tool' || a === '--orchestrator-port') {
+            const value = args[++i];
+            if (!value || value.startsWith('--')) throw new Error(a + ' requires a value.');
+            if (a === '--agent-spec-source') opts.agentSpecSource = value;
+            else if (a === '--approve-tool') opts.approvedTools.push(value);
+            else {
+                opts.orchestratorPort = Number(value);
+                if (!Number.isInteger(opts.orchestratorPort) || opts.orchestratorPort < 1024 || opts.orchestratorPort > 65535) {
+                    throw new Error('Expected an orchestrator port between 1024 and 65535.');
+                }
+            }
+        }
         else if (a === '--force') opts.force = true;
         else if (a === '--temporal') opts.includeTemporal = true;
         else if (a === '--json') opts.json = true;
@@ -301,6 +331,13 @@ function parseArgs(args) {
         else throw new Error(`Unknown workbench init flag: ${a}`);
     }
     if (opts.local && opts.controlPlane) throw new Error('Choose either --local or a Managed-mode flag; the modes cannot be combined.');
+    if (opts.agentSpecSource) {
+        if (!opts.local || !opts.a2aOnly || opts.skipSetup || opts.skipAgents || !opts.approvedTools.length) {
+            throw new Error('Compiled startup requires --local --a2a-only and explicit --approve-tool values with setup and agents enabled.');
+        }
+    } else if (opts.approvedTools.length || opts.orchestratorPort) {
+        throw new Error('--approve-tool and --orchestrator-port require --agent-spec-source.');
+    }
     return opts;
 }
 
