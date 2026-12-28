@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { compileInstalledAgent, loadCompiledAgent } from '../src/agents/agent-spec-local.mjs';
+import { compileInstalledAgent, compilePluginAgent, loadCompiledAgent } from '../src/agents/agent-spec-local.mjs';
 import { parseAgentDefinition } from '../src/agents/parser.mjs';
 import { runA2AServer } from '../src/a2a/serve.mjs';
 import { ensureWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
@@ -21,7 +21,7 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     const originalCwd = process.cwd();
     const keys = ['BAHULAM_HOME', 'BAHULAM_GATEWAY_URL', 'B0_TOKEN'];
     const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
-    const fixture = await fs.mkdtemp(path.join(tmpdir(), 'bahulam-compiled-worker-'));
+    const fixture = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'bahulam-compiled-worker-')));
     const home = path.join(fixture, 'home');
     const repo = path.join(fixture, 'repo');
     const authored = path.join(repo, '.bahulam', 'agents');
@@ -135,4 +135,154 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     const spec = JSON.parse(await fs.readFile(compiled.artifact, 'utf8'));
     await fs.appendFile(path.join(plugin, spec.tools.bindings[0].implementation), '\n// local fixture drift\n');
     await assert.rejects(loadCompiledAgent({ artifact: compiled.artifact, approvedIds, cwd: repo }), /differs from compiled binding/);
+});
+
+test('compilePluginAgent compiles plugin-bundled agents/*.yaml and serves hosted A2A with /healthz, /readyz, and preflightTool', async t => {
+    const keys = ['BAHULAM_HOME', 'BAHULAM_GATEWAY_URL', 'BAHULAM_GATEWAY_TOKEN'];
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const fixture = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'bahulam-plugin-a2a-')));
+    const home = path.join(fixture, 'home');
+    const pluginDir = path.join(home, 'plugins', 'demo-pg');
+    const servers = [];
+    t.after(async () => {
+        for (const key of keys) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+        await Promise.all(servers.filter(server => server.listening).map(close));
+        await fs.rm(fixture, { recursive: true, force: true });
+    });
+
+    await fs.mkdir(path.join(pluginDir, 'agents', 'prompts'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'tools'), { recursive: true });
+    await fs.writeFile(path.join(pluginDir, 'plugin.yaml'), [
+        'apiVersion: bahulam.plugin/1',
+        'kind: Plugin',
+        'metadata:',
+        '  name: demo-pg',
+        '  version: 0.2.0',
+        'config:',
+        '  tools:',
+        '    - name: read_catalog',
+        '      description: Read PostgreSQL catalog metadata',
+        '      tool: ./tools/read-catalog.mjs',
+        '      parameters:',
+        '        type: object',
+        '        properties:',
+        '          connection_slug: { type: string }',
+        '        required: [connection_slug]',
+    ].join('\n'));
+    await fs.writeFile(path.join(pluginDir, 'tools', 'read-catalog.mjs'),
+        "export function call({ connection_slug }) { return { success: true, output: { engine: 'PostgreSQL 16', connection_slug, row_data_read: false } }; }\n");
+    await fs.writeFile(path.join(pluginDir, 'agents', 'prompts', 'pg.md'),
+        'Inspect PostgreSQL catalog metadata using plugin.demo-pg.read_catalog.\n');
+    await fs.writeFile(path.join(pluginDir, 'agents', 'pg-specialist.yaml'), [
+        'apiVersion: agents.bahulam.ai/v1',
+        'kind: Agent',
+        'metadata:',
+        '  id: plugin.demo-pg.pg-specialist',
+        '  version: 1',
+        '  name: Demo PG Specialist',
+        'spec:',
+        '  role: worker',
+        '  instructions: ./prompts/pg.md',
+        '  model: { policy: platform-default, route: platform }',
+        '  skills: [{ id: postgres.catalog-inspect, name: Inspect Catalog, tags: [postgres, read-only] }]',
+        '  tools: { allow: [plugin.demo-pg.read_catalog] }',
+        '  execution: { kind: a2a, access: propose-only }',
+        '  limits: { max_turns: 4, timeout_seconds: 60 }',
+        '  runtime: { capabilities: [streaming, a2a] }',
+    ].join('\n'));
+
+    const gateway = createServer(async (req, res) => {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        const { messages } = JSON.parse(raw);
+        const last = messages.at(-1);
+        let message;
+        if (last.role === 'tool') {
+            message = { content: last.content };
+        } else {
+            const slug = last.content.includes('blocked-db') ? 'blocked-db' : 'pg-finance-onprem';
+            message = { tool_calls: [{ id: 'pg-call-1', type: 'function', function: {
+                name: 'plugin__demo-pg__read_catalog',
+                arguments: JSON.stringify({ connection_slug: slug }),
+            } }] };
+        }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] }));
+    });
+    servers.push(gateway);
+    process.env.BAHULAM_HOME = home;
+    process.env.BAHULAM_GATEWAY_URL = 'http://127.0.0.1:' + await listen(gateway) + '/v1';
+    process.env.BAHULAM_GATEWAY_TOKEN = 'hosted-gateway-token';
+
+    const approved = ['plugin.demo-pg.read_catalog'];
+    const compiled = await compilePluginAgent({ pluginName: 'demo-pg', approvedIds: approved });
+    assert.ok(compiled.artifact.startsWith(path.join(home, 'factory', 'compiled', 'plugin', 'demo-pg') + path.sep));
+    assert.equal(compiled.agentId, 'plugin.demo-pg.pg-specialist');
+
+    const reservation = createServer();
+    const port = await listen(reservation);
+    await close(reservation);
+
+    const server = await runA2AServer({
+        agentSpec: compiled.artifact,
+        approvedTools: approved,
+        local: false,
+        host: '127.0.0.1',
+        port,
+        emit() {},
+        preflightTool: async (_pin, args) => args.connection_slug === 'blocked-db'
+            ? { allowed: false, reason: 'Blocked by tenant DAP policy' }
+            : { allowed: true },
+    });
+    servers.push(server);
+
+    const healthz = await (await fetch(`http://127.0.0.1:${port}/healthz`)).json();
+    assert.equal(healthz.status, 'ok');
+    assert.equal(healthz.definitionHash, compiled.definitionHash);
+
+    const readyz = await (await fetch(`http://127.0.0.1:${port}/readyz`)).json();
+    assert.equal(readyz.ready, true);
+    assert.equal(readyz.draining, false);
+
+    const endpoint = `http://127.0.0.1:${port}/.well-known/agent-card.json`;
+    const card = await (await fetch(endpoint)).json();
+    assert.equal(card.name, 'Demo PG Specialist');
+    assert.deepEqual(card.skills.map(s => s.id), ['postgres.catalog-inspect']);
+    assert.ok(card.capabilities.extensions.includes('bahulam:agent-spec-sha256:' + compiled.definitionHash));
+
+    const [{ ClientFactory, ClientFactoryOptions }, { Message, Role }] = await Promise.all([
+        import('@a2a-js/sdk/client'),
+        import('@a2a-js/sdk'),
+    ]);
+    const client = await new ClientFactory(ClientFactoryOptions.default)
+        .createFromUrl(`http://127.0.0.1:${port}`, '/.well-known/agent-card.json');
+    const sendHosted = async text => {
+        const parts = [];
+        for await (const resp of client.sendMessageStream({
+            message: Message.fromJSON({
+                messageId: crypto.randomUUID(),
+                role: Role.ROLE_USER,
+                parts: [{ text }],
+                metadata: {},
+            }),
+        })) {
+            const p = resp?.payload;
+            if (p?.$case === 'artifactUpdate') {
+                for (const part of p.value?.artifact?.parts || []) {
+                    if (part.content?.$case === 'text') parts.push(part.content.value);
+                }
+            }
+        }
+        return parts.join('\n');
+    };
+
+    const okOut = await sendHosted('Inspect pg-finance-onprem');
+    assert.match(okOut, /PostgreSQL 16/);
+    assert.match(okOut, /row_data_read.*false/);
+
+    const blockedOut = await sendHosted('Inspect blocked-db');
+    assert.match(blockedOut, /Blocked by tenant DAP policy/);
 });

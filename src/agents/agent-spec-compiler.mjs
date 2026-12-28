@@ -95,7 +95,7 @@ export function resolveToolBinding(toolId, providers) {
  */
 export function compileAgentDefinitions({ sources, scope, catalog, instructions }) {
     if (!Array.isArray(sources) || !sources.length) throw new Error('At least one agent definition is required');
-    if (!['project', 'workbench', 'global'].includes(scope?.kind) || typeof scope.id !== 'string' || !scope.id.trim()) {
+    if (!['project', 'workbench', 'global', 'plugin', 'tenant'].includes(scope?.kind) || typeof scope.id !== 'string' || !scope.id.trim()) {
         throw new Error('An explicit agent source scope is required');
     }
     if (!catalog || typeof catalog.version !== 'string' || !catalog.version.trim() || !Array.isArray(catalog.tools)) {
@@ -120,7 +120,7 @@ export function compileAgentDefinitions({ sources, scope, catalog, instructions 
             const text = instructions.get(instructionPath);
             if (typeof text !== 'string') throw new Error('Missing instructions: ' + instructionPath);
             const prompt = text.replace(/\r\n/g, '\n');
-            const root = relativePath(spec.execution.root, { root: true });
+            const root = spec.execution.root !== undefined ? relativePath(spec.execution.root, { root: true }) : '.';
             const bindings = [...spec.tools.allow].sort(byteOrder).map(id => resolveToolBinding(id, catalog.tools));
             const skillIds = new Set();
             for (const skill of spec.skills || []) {

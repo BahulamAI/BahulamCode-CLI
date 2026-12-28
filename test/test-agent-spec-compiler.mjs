@@ -113,3 +113,47 @@ test('rejects malformed YAML, unknown fields, unqualified tools and escaping pat
     assert.throws(() => from(definition({ instructions: './missing.md' })), /Missing instructions/);
     assert.throws(() => from(definition().replace('root: .', 'root: ../outside')), /escapes its scope/);
 });
+
+test('supports plugin/tenant scopes, propose-only/governed-write access, optional execution.root, and a2a capability', () => {
+    const yaml = [
+        'apiVersion: agents.bahulam.ai/v1',
+        'kind: Agent',
+        'metadata:',
+        '  id: plugin.oneadmin-sap.sap-specialist',
+        '  version: 1',
+        '  name: SAP Operations Specialist',
+        'spec:',
+        '  role: worker',
+        '  instructions: ./prompts/sap.md',
+        '  model: { policy: platform-default, route: platform }',
+        '  skills: [{ id: sap.propose-job-rerun, name: Propose SAP Job Rerun, tags: [sap, proposals] }]',
+        '  tools:',
+        '    allow: [plugin.hello-world.hello]',
+        '  execution: { kind: a2a, access: propose-only }',
+        '  limits: { max_turns: 8, timeout_seconds: 120 }',
+        '  runtime: { capabilities: [streaming, a2a] }',
+    ].join('\n');
+
+    for (const scope of [{ kind: 'plugin', id: 'oneadmin-sap' }, { kind: 'tenant', id: 'acme-corp' }]) {
+        const [compiled] = compileAgentDefinitions({
+            sources: [{ filename: 'agents/sap-specialist.yaml', yaml }],
+            scope,
+            catalog: { version: 'fixture-catalog-v1', tools: [provider] },
+            instructions: new Map([['agents/prompts/sap.md', 'Draft SAP job rerun proposals.\n']]),
+        });
+        const spec = JSON.parse(compiled.json);
+        assert.deepEqual(spec.scope, scope);
+        assert.equal(spec.execution.root, '.');
+        assert.equal(spec.execution.access, 'propose-only');
+        assert.deepEqual(spec.runtime.capabilities, ['streaming', 'a2a']);
+    }
+
+    const governed = yaml.replace('access: propose-only', 'access: governed-write');
+    const [govCompiled] = compileAgentDefinitions({
+        sources: [{ filename: 'agents/sap-specialist.yaml', yaml: governed }],
+        scope: { kind: 'plugin', id: 'oneadmin-sap' },
+        catalog: { version: 'fixture-catalog-v1', tools: [provider] },
+        instructions: new Map([['agents/prompts/sap.md', 'Execute governed SAP actions.\n']]),
+    });
+    assert.equal(JSON.parse(govCompiled.json).execution.access, 'governed-write');
+});

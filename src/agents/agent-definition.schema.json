@@ -156,7 +156,6 @@
           "additionalProperties": false,
           "required": [
             "kind",
-            "root",
             "access"
           ],
           "properties": {
@@ -174,6 +173,8 @@
             "access": {
               "enum": [
                 "read-only",
+                "propose-only",
+                "governed-write",
                 "read-write"
               ]
             }

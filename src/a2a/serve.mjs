@@ -46,30 +46,41 @@ import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
  */
 
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null }) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null, allowDeclaredPolicies = false, preflightTool = null }) {
     if (workbenchInstance && (!agentSpec || !/^[a-f0-9-]{36}$/.test(workbenchInstance))) {
         throw new Error('A Workbench worker instance requires a compiled AgentSpec and a process identity.');
     }
-    if (agentSpec && (!local || agent || workflow || sandboxCompose || controlPlane)) {
-        throw new Error('--agent-spec requires a standalone local worker without --agent, --workflow, sandbox or managed mode.');
+    if (agentSpec && (agent || workflow || sandboxCompose)) {
+        throw new Error('--agent-spec cannot be combined with --agent, --workflow, or --sandbox-compose.');
     }
     if (!agentSpec && approvedTools.length) throw new Error('--approve-tool requires --agent-spec.');
     if (!agent && !workflow && !agentSpec) {
-        throw new Error('bahulam serve requires --agent <slug> or --workflow <name>');
+        throw new Error('bahulam serve requires --agent <slug>, --workflow <name>, or --agent-spec <path>');
     }
 
     const cwd = process.cwd();
     const compiled = agentSpec
-        ? await (await import('../agents/agent-spec-local.mjs')).loadCompiledAgent({ artifact: agentSpec, approvedIds: approvedTools, cwd })
+        ? await (await import('../agents/agent-spec-local.mjs')).loadCompiledAgent({
+            artifact: agentSpec, approvedIds: approvedTools, cwd, allowDeclaredPolicies, preflightTool,
+        })
         : null;
     if (compiled) agent = compiled.agent.slug;
     if (sandboxCompose && (!local || agent !== 'worker')) throw new Error('--sandbox-compose requires a local Workbench worker.');
     const peerToken = local && readWorkbenchPeerToken();
     if (local && !peerToken) throw new Error('Run workbench init before starting a local A2A server.');
-    if (controlPlane && (!local || workflow || !['orchestrator', 'worker'].includes(agent))) {
-        throw new Error('Managed A2A requires a local Workbench orchestrator or worker.');
+    if (controlPlane && (workflow || (!compiled && (!local || !['orchestrator', 'worker'].includes(agent))))) {
+        throw new Error('Managed A2A requires a local Workbench orchestrator/worker or a compiled AgentSpec.');
     }
-    const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host, Boolean(controlPlane)) : null;
+    const registeredAgent = (controlPlane || sandboxCompose)
+        ? (local
+            ? findLocalAgent(agent, port, host, Boolean(controlPlane), compiled?.agent.slug ?? null)
+            : {
+                id: compiled.agent.slug,
+                agent_slug: compiled.agent.slug,
+                kind: 'compiled',
+                agent_card_url: buildAgentCard({ agent, host, port, local: false, managed: true, spec: compiled.spec }).supportedInterfaces[0].url,
+            })
+        : null;
     const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane), spec: compiled?.spec });
     const managed = controlPlane
         ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id) })
@@ -101,9 +112,12 @@ let observe = () => {};
 
     const taskStore = new InMemoryTaskStore();
     const cancelledSet = new Set();
+    let draining = false;
+    let inFlight = 0;
 
     const executor = {
         async execute(requestContext, eventBus) {
+            inFlight += 1;
             const { userMessage, taskId, contextId } = requestContext;
             const instruction = extractText(userMessage.parts);
             const events = serverEvents(eventBus, taskId, contextId);
@@ -142,7 +156,7 @@ let observe = () => {};
             try {
                 const workerId = userMessage.metadata?.workbenchWorkerId;
                 const operation = userMessage.metadata?.workbenchOperation;
-                if (compiled && (workerId !== undefined || operation !== undefined)) {
+                if (compiled && !managed && (workerId !== undefined || operation !== undefined)) {
                     throw new Error('A compiled local worker accepts direct tasks without Workbench routing metadata.');
                 }
                 if (operation !== undefined && operation !== 'sandbox-exec') throw new Error('Unknown Workbench operation.');
@@ -286,6 +300,7 @@ let observe = () => {};
                     await finish(false, err?.message || String(err));
                 }
             } finally {
+                inFlight = Math.max(0, inFlight - 1);
                 if (deadline) clearTimeout(deadline);
             }
         },
@@ -299,6 +314,22 @@ let observe = () => {};
 
     const app = express();
     let ready = !managed;
+    app.get('/healthz', (_req, res) => res.json({
+        status: 'ok',
+        agent: agent ?? null,
+        workflow: workflow ?? null,
+        definitionHash: compiled?.spec.definitionHash ?? null,
+    }));
+    app.get('/readyz', (_req, res) => {
+        const isReady = ready && !draining;
+        res.status(isReady ? 200 : 503).json({
+            ready: isReady,
+            draining,
+            inFlight,
+            agent: agent ?? null,
+            definitionHash: compiled?.spec.definitionHash ?? null,
+        });
+    });
     app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: requestHandler }));
     if (peerToken) app.use((req, res, next) => {
         if (!matchesWorkbenchPeerToken(peerToken, req.get('X-Bahulam-Workbench-Peer'))) return res.sendStatus(401);
@@ -373,6 +404,8 @@ let observe = () => {};
         // immediately (otherwise the persistent `docker compose run` child is
         // orphaned until stdin EOF propagates after the parent exits).
         const shutdown = () => {
+            draining = true;
+            ready = false;
             try { if (sandboxManager) sandboxManager.stopAll(); } catch { /* best-effort */ }
             try { server.close(); } catch { /* not listening */ }
         };
@@ -682,9 +715,17 @@ function serveModelOptions(local, host) {
     const openRouterKey = process.env.OPENROUTER_API_KEY || null;
     const anthropicKey = process.env.ANTHROPIC_API_KEY || null;
     if (!local) {
-        // Non-local `serve` uses direct provider credentials. Workbench local
-        // agents always use the configured Bahulam Gateway, even when a
-        // provider key is present in the shell environment.
+        // Hosted / container `serve` routes through Bahulam Gateway when
+        // BAHULAM_GATEWAY_URL is explicitly configured; otherwise falls back to
+        // direct provider credentials.
+        if (process.env.BAHULAM_GATEWAY_URL) {
+            const gatewayUrl = resolveGatewayUrl();
+            const gatewayToken = process.env.BAHULAM_GATEWAY_TOKEN
+                || process.env.B0_TOKEN
+                || new BahulamAuth().loadCredentials().token
+                || '';
+            return { modelTransport: 'gateway', gatewayUrl, gatewayToken };
+        }
         return { modelTransport: 'direct', credentials: { apiKey: anthropicKey, openRouterKey } };
     }
     const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -731,6 +772,7 @@ export async function main(argv = process.argv.slice(2)) {
         else if (a === '--host') opts.host = argv[++i];
         else if (a === '--local') opts.local = true;
         else if (a === '--preflight-gateway') opts.preflightGateway = true;
+        else if (a === '--allow-declared-policies') opts.allowDeclaredPolicies = true;
         else if (a === '--sandbox-compose') opts.sandboxCompose = argv[++i];
         else if (a === '--control-plane') useControlPlane = true;
         else if (a === 'serve') { /* subcommand token */ }
