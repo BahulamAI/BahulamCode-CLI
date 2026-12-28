@@ -46,7 +46,11 @@ import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
  */
 
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null, allowDeclaredPolicies = false, preflightTool = null }) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null, allowDeclaredPolicies = false, preflightTool = null, substrate = 'direct' }) {
+    if (!['direct', 'backend'].includes(substrate)) throw new Error('A2A substrate must be direct or backend.');
+    if (substrate === 'backend' && !local) {
+        throw new Error('The backend tool-execution substrate requires a local Workbench peer-authenticated runtime.');
+    }
     if (workbenchInstance && (!agentSpec || !/^[a-f0-9-]{36}$/.test(workbenchInstance))) {
         throw new Error('A Workbench worker instance requires a compiled AgentSpec and a process identity.');
     }
@@ -228,6 +232,9 @@ let observe = () => {};
                     await finish(typedOk, JSON.stringify(evidence));
                     return;
                 }
+                if (compiled && substrate === 'backend') {
+                    throw new Error('Compiled worker is running in substrate=backend mode; run reasoning in bahulam-backend and execute pinned tools via /_bahulam/tools/execute.');
+                }
                 const outcome = await dispatch({
                     type: 'invoke',
                     source: 'a2a:serve',
@@ -326,6 +333,7 @@ let observe = () => {};
             ready: isReady,
             draining,
             inFlight,
+            substrate,
             agent: agent ?? null,
             definitionHash: compiled?.spec.definitionHash ?? null,
         });
@@ -336,6 +344,36 @@ let observe = () => {};
         if (!ready) return res.sendStatus(503);
         next();
     });
+    if (compiled && substrate === 'backend') {
+        app.get('/_bahulam/spec', (_req, res) => res.json({
+            agentId: compiled.spec.metadata.id,
+            name: compiled.spec.metadata.name,
+            description: compiled.spec.metadata.description ?? '',
+            version: compiled.spec.metadata.version,
+            definitionHash: compiled.spec.definitionHash,
+            role: compiled.spec.role,
+            prompt: compiled.spec.prompt,
+            skills: compiled.spec.skills,
+            execution: compiled.spec.execution,
+            limits: compiled.spec.limits,
+            tools: compiled.executor.listPluginToolSchemas(),
+        }));
+        app.post('/_bahulam/tools/execute', express.json({ limit: '1mb' }), async (req, res) => {
+            if (draining) return res.status(503).json({ success: false, output: 'Worker is draining.' });
+            const toolName = String(req.body?.tool_name || req.body?.name || '').trim();
+            const args = req.body?.arguments && typeof req.body.arguments === 'object' ? req.body.arguments : {};
+            if (!toolName) return res.status(400).json({ success: false, output: 'tool_name is required.' });
+            inFlight += 1;
+            try {
+                const result = await compiled.executor.execute(toolName, args);
+                return res.status(200).json(result);
+            } catch (err) {
+                return res.status(500).json({ success: false, output: err?.message || String(err) });
+            } finally {
+                inFlight = Math.max(0, inFlight - 1);
+            }
+        });
+    }
     if (local && !managed) {
         app.get('/_bahulam/workbench/ready', (_req, res) => res.json({
             instance: workbenchInstance, definitionHash: compiled?.spec.definitionHash ?? null,
@@ -773,6 +811,7 @@ export async function main(argv = process.argv.slice(2)) {
         else if (a === '--local') opts.local = true;
         else if (a === '--preflight-gateway') opts.preflightGateway = true;
         else if (a === '--allow-declared-policies') opts.allowDeclaredPolicies = true;
+        else if (a === '--substrate') opts.substrate = argv[++i];
         else if (a === '--sandbox-compose') opts.sandboxCompose = argv[++i];
         else if (a === '--control-plane') useControlPlane = true;
         else if (a === 'serve') { /* subcommand token */ }

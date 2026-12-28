@@ -7,7 +7,7 @@ import test from 'node:test';
 import { compileInstalledAgent, compilePluginAgent, loadCompiledAgent } from '../src/agents/agent-spec-local.mjs';
 import { parseAgentDefinition } from '../src/agents/parser.mjs';
 import { runA2AServer } from '../src/a2a/serve.mjs';
-import { ensureWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
+import { ensureWorkbenchPeerToken, readWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
 import { readRecentRunEvents } from '../src/factory/run-journal.mjs';
 import { RemoteTriggerTool } from '../src/tools/remote-trigger.mjs';
 
@@ -131,6 +131,29 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     assert.ok(events.some(event => event.kind === 'tool.finished' && event.success && event.toolId === approvedIds[0]
         && event.agentId === compiled.agentId && event.definitionHash === compiled.definitionHash));
     assert.ok(events.some(event => event.kind === 'tool.finished' && event.success === false && event.tool === denialTool));
+
+    const toolApiReservation = createServer();
+    const toolApiPort = await listen(toolApiReservation);
+    await close(toolApiReservation);
+    const toolApiServer = await runA2AServer({ agentSpec: compiled.artifact, approvedTools: approvedIds, local: true,
+        substrate: 'backend', port: toolApiPort, emit() {} });
+    servers.push(toolApiServer);
+    const toolApi = `http://127.0.0.1:${toolApiPort}`;
+    assert.equal((await fetch(toolApi + '/_bahulam/spec')).status, 401);
+    assert.equal((await fetch(toolApi + '/_bahulam/tools/execute', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_name: toolName, arguments: { name: 'Sunitha' } }),
+    })).status, 401);
+    const peerHeaders = { 'X-Bahulam-Workbench-Peer': readWorkbenchPeerToken() };
+    const specResponse = await fetch(toolApi + '/_bahulam/spec', { headers: peerHeaders });
+    assert.equal(specResponse.status, 200);
+    assert.ok((await specResponse.json()).tools.some(tool => tool.name === toolName));
+    const toolResponse = await fetch(toolApi + '/_bahulam/tools/execute', {
+        method: 'POST', headers: { ...peerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_name: toolName, arguments: { name: 'Sunitha' } }),
+    });
+    assert.equal(toolResponse.status, 200);
+    assert.match(JSON.stringify(await toolResponse.json()), /Hello, Sunitha!/);
 
     const spec = JSON.parse(await fs.readFile(compiled.artifact, 'utf8'));
     await fs.appendFile(path.join(plugin, spec.tools.bindings[0].implementation), '\n// local fixture drift\n');
