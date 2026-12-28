@@ -46,12 +46,20 @@ import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
  */
 
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log }) {
-    if (!agent && !workflow) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [] }) {
+    if (agentSpec && (!local || agent || workflow || sandboxCompose || controlPlane)) {
+        throw new Error('--agent-spec requires a standalone local worker without --agent, --workflow, sandbox or managed mode.');
+    }
+    if (!agentSpec && approvedTools.length) throw new Error('--approve-tool requires --agent-spec.');
+    if (!agent && !workflow && !agentSpec) {
         throw new Error('bahulam serve requires --agent <slug> or --workflow <name>');
     }
 
     const cwd = process.cwd();
+    const compiled = agentSpec
+        ? await (await import('../agents/agent-spec-local.mjs')).loadCompiledAgent({ artifact: agentSpec, approvedIds: approvedTools, cwd })
+        : null;
+    if (compiled) agent = compiled.agent.slug;
     if (sandboxCompose && (!local || agent !== 'worker')) throw new Error('--sandbox-compose requires a local Workbench worker.');
     const peerToken = local && readWorkbenchPeerToken();
     if (local && !peerToken) throw new Error('Run workbench init before starting a local A2A server.');
@@ -59,14 +67,14 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
         throw new Error('Managed A2A requires a local Workbench orchestrator or worker.');
     }
     const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host, Boolean(controlPlane)) : null;
-    const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane) });
+    const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane), spec: compiled?.spec });
     const managed = controlPlane
         ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id) })
         : null;
 let observe = () => {};
-    if (local && !workflow && ['orchestrator', 'worker'].includes(agent)) {
+    if (local && !workflow && (compiled || ['orchestrator', 'worker'].includes(agent))) {
         try {
-            const discovered = registeredAgent ?? findLocalAgent(agent, port, host);
+            const discovered = registeredAgent ?? findLocalAgent(agent, port, host, false, compiled?.agent.slug);
             observe = createRunJournal(discovered.id, managed ? 'managed' : sandboxCompose ? 'sandbox' : 'local');
         } catch {
             // Unregistered local servers can continue without a Workbench journal.
@@ -85,8 +93,7 @@ let observe = () => {};
     if (local && !controlPlane) modelOptions.directMaxOutputTokens = 4096;
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
-    const pluginRegistry = new PluginRegistry().scan();
-    const toolExecutor = await createServeExecutor(pluginRegistry, modelOptions, managed !== null);
+    const toolExecutor = compiled?.executor || await createServeExecutor(new PluginRegistry().scan(), modelOptions, managed !== null);
 
     const taskStore = new InMemoryTaskStore();
     const cancelledSet = new Set();
@@ -104,7 +111,7 @@ let observe = () => {};
             let toolCalls = 0;
             const targetWorkerId = shortIdentifier(publicMetadata.workbenchWorkerId);
             const parentTaskId = shortIdentifier(publicMetadata.workbenchParentTaskId);
-            const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, ...fields });
+            const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, definitionHash: compiled?.spec.definitionHash, ...fields });
             trace('task.submitted', { targetWorkerId, operation: publicMetadata.workbenchOperation === 'sandbox-exec' ? 'sandbox-exec' : 'delegate' });
             const signal = new AbortController();
             const check = () => {
@@ -127,9 +134,13 @@ let observe = () => {};
                 trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
+            const deadline = compiled && setTimeout(() => signal.abort(), compiled.spec.limits.timeout_seconds * 1000);
             try {
                 const workerId = userMessage.metadata?.workbenchWorkerId;
                 const operation = userMessage.metadata?.workbenchOperation;
+                if (compiled && (workerId !== undefined || operation !== undefined)) {
+                    throw new Error('A compiled local worker accepts direct tasks without Workbench routing metadata.');
+                }
                 if (operation !== undefined && operation !== 'sandbox-exec') throw new Error('Unknown Workbench operation.');
                 if (managed) {
                     attempt = await managed.claim({ dispatchRef: workbenchDispatchRef, taskId, instruction, workerId, operation });
@@ -202,7 +213,7 @@ let observe = () => {};
                 const outcome = await dispatch({
                     type: 'invoke',
                     source: 'a2a:serve',
-                    target: agent ? { kind: 'agent', slug: agent } : { kind: 'workflow', slug: workflow },
+                    target: agent ? { kind: 'agent', slug: agent, ...(compiled ? { agent: compiled.agent } : {}) } : { kind: 'workflow', slug: workflow },
                     params: { instruction },
                     channel: 'local',
                     substrate: 'direct',
@@ -215,7 +226,8 @@ let observe = () => {};
                         if (event.type === 'error') executionError = event.data?.message || 'Agent execution failed';
                         if (event.type === 'tool_call' || event.type === 'tool_done') {
                             if (event.type === 'tool_call') toolCalls += 1;
-                            const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer } = event.data || {};
+                            const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer,
+                                _plugin: plugin, toolId } = event.data || {};
                             const toolName = tool?.toLowerCase();
                             trace(event.type === 'tool_call' ? 'tool.started' : 'tool.finished', {
                                 tool: shortIdentifier(tool), callId: shortIdentifier(call_id), durationMs: numberOrNull(duration_ms),
@@ -223,6 +235,7 @@ let observe = () => {};
                                 skill: toolName === 'skill' || toolName === 'skill_view' ? shortIdentifier(args?.skill || args?.name) : undefined,
                                 subagent: toolName === 'delegate' ? shortIdentifier(delegatedAgent?.slug || args?.agent || args?.slug || args?.name || args?.sub_agent) : undefined,
                                 mcpServer: shortIdentifier(mcpServer),
+                                ...(compiled ? { plugin: shortIdentifier(plugin), toolId } : {}),
                             });
                             if (event.type === 'tool_done') traceDocumentTools(trace, event.data);
                         }
@@ -268,6 +281,8 @@ let observe = () => {};
                 } else {
                     await finish(false, err?.message || String(err));
                 }
+            } finally {
+                if (deadline) clearTimeout(deadline);
             }
         },
         async cancelTask(taskId) {
@@ -384,14 +399,14 @@ function usageSnapshot(acc) {
     };
 }
 
-function findLocalAgent(agent, port, host, managed = false) {
-    const kind = agent === 'worker' ? 'repository' : 'orchestrator';
+function findLocalAgent(agent, port, host, managed = false, compiledId = null) {
+    const kind = agent === 'worker' || compiledId ? 'repository' : 'orchestrator';
     const root = kind === 'repository' ? realpathSync(process.cwd()) : null;
     const cardUrl = buildAgentCard({ agent, host, port }).supportedInterfaces[0].url;
     const mode = managed ? 'managed' : 'local';
     const registered = readWorkbenchRegistry().find(entry => {
         const route = entry.routes?.[mode] || entry.agent_card_url;
-        return entry.kind === kind && (!root || entry.project_root === root)
+        return entry.kind === kind && (!compiledId || entry.id === compiledId) && (!root || entry.project_root === root)
             && new URL(route).origin === new URL(cardUrl).origin;
     });
     if (!registered) throw new Error('Start the Workbench agent from its registered root on its assigned endpoint.');
@@ -399,15 +414,19 @@ function findLocalAgent(agent, port, host, managed = false) {
 }
 
 /** Map an agent/workflow target to the A2A agent-card shape (v1.0). */
-export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777, local = false, managed = false }) {
+export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 8777, local = false, managed = false, spec = null }) {
     const name = agent ? `Bahulam agent:${agent}` : `Bahulam workflow:${workflow}`;
     const desc = agent
         ? `Bahulam agent '${agent}' (npm-installed, A2A peer). Handles tasks autonomously via its sub-agent setup.`
         : `Bahulam workflow '${workflow}' (npm-installed, A2A peer).`;
-    const entry = agentSkills(agent, workflow);
+    const entry = spec ? {
+        capabilities: { streaming: true, pushNotifications: false, extendedAgentCard: false,
+            extensions: ['bahulam:agent-spec-sha256:' + spec.definitionHash] },
+        skills: spec.skills,
+    } : agentSkills(agent, workflow);
     const card = {
-        name,
-        description: desc,
+        name: spec?.metadata.name || name,
+        description: spec?.metadata.description ?? desc,
         supportedInterfaces: [{
             url: `http://${host}:${port}/`,
             protocolBinding: 'JSONRPC',
@@ -415,7 +434,7 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
             protocolVersion: A2A_PROTOCOL_VERSION,
         }],
         provider: { organization: 'Bahulam', url: 'https://bahulam.ai' },
-        version: '1.0.0',
+        version: spec ? String(spec.metadata.version) : '1.0.0',
         capabilities: local ? {
             ...entry.capabilities,
             extensions: [...new Set([
@@ -672,11 +691,20 @@ class AbortError extends Error {
 
 /** CLI entry. */
 export async function main(argv = process.argv.slice(2)) {
-    const opts = { agent: null, workflow: null, port: 8777, host: '127.0.0.1' };
+    const opts = { agent: null, workflow: null, port: 8777, host: '127.0.0.1', approvedTools: [] };
     let useControlPlane = false;
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--agent') opts.agent = argv[++i];
+        else if (a === '--agent-spec') {
+            opts.agentSpec = argv[++i];
+            if (!opts.agentSpec || opts.agentSpec.startsWith('--')) throw new Error('--agent-spec requires a compiled JSON path.');
+        }
+        else if (a === '--approve-tool') {
+            const tool = argv[++i];
+            if (!tool || tool.startsWith('--')) throw new Error('--approve-tool requires a namespaced tool ID.');
+            opts.approvedTools.push(tool);
+        }
         else if (a === '--workflow') opts.workflow = argv[++i];
         else if (a === '--port' || a === '-p') opts.port = Number(argv[++i]);
         else if (a === '--host') opts.host = argv[++i];

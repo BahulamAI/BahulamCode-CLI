@@ -64,6 +64,10 @@ function toOpenAITool(tool) {
     };
 }
 
+function toolResultText(content) {
+    return content !== null && typeof content === 'object' ? JSON.stringify(content) : String(content ?? '');
+}
+
 export function toOpenAIMessage(message) {
     if (message.role === 'assistant' && Array.isArray(message.content)) {
         const text = message.content
@@ -95,12 +99,12 @@ export function toOpenAIMessage(message) {
             return results.map(block => ({
                 role: 'tool',
                 tool_call_id: block.tool_use_id,
-                content: String(block.content || ''),
+                content: toolResultText(block.content),
             }));
         }
     }
 
-    if (message.role === 'tool' && message.tool_call_id) return { role: 'tool', tool_call_id: message.tool_call_id, content: message.content };
+    if (message.role === 'tool' && message.tool_call_id) return { role: 'tool', tool_call_id: message.tool_call_id, content: toolResultText(message.content) };
     if (message.role === 'assistant' && message.tool_calls) return { role: 'assistant', tool_calls: message.tool_calls, content: message.content };
     return { role: message.role, content: message.content };
 }
@@ -615,7 +619,7 @@ export class LocalAgent {
                     assistantContent.push(block);
                     toolResults.push({
                         tool_use_id: id,
-                        content: result.output || JSON.stringify(result),
+                        content: toolResultText(result.output ?? result),
                         ...(result.success === false ? { is_error: true } : {}),
                     });
                 }
