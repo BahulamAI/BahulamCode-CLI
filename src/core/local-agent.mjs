@@ -727,7 +727,7 @@ export class LocalAgent {
         if (this.sessionId) headers['X-Bahulam-Session-ID'] = this.sessionId;
         if (this.executionId) headers['X-Bahulam-Execution-ID'] = this.executionId;
         if (typeof this.gatewayToken === 'string' && this.gatewayToken.startsWith('svc_')) {
-            headers['X-Bahulam-User-Id'] = process.env.BAHULAM_USER_ID || 'oneadmin-service-worker';
+            headers['X-Bahulam-User-Id'] = process.env.BAHULAM_USER_ID || '00000000-0000-4000-8000-000000000001';
             if (process.env.BAHULAM_TIER) headers['X-Bahulam-Tier'] = process.env.BAHULAM_TIER;
         }
         if (this.routePreference === 'byok') {
