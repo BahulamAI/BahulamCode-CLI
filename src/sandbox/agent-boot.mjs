@@ -56,12 +56,13 @@ export async function terminateAgentOnPort(port, host = '127.0.0.1', { gracefulM
  * @returns {{child, pid, agent, port, host, stopped: Promise<{code, signal}>}}
  */
 export function spawnServeProcess({
-    agent, port, host = '127.0.0.1', cwd = CLI_ROOT,
+    agent, agentSpec, port, host = '127.0.0.1', cwd = CLI_ROOT,
     args = [], env = process.env, log = () => {}, detached = false,
 }) {
-    if (!agent) throw new Error('spawnServeProcess requires an agent slug.');
+    if (!agent && !agentSpec) throw new Error('spawnServeProcess requires an agent slug or compiled AgentSpec.');
+    const target = agentSpec ? ['--agent-spec', agentSpec] : ['--agent', String(agent)];
     const child = spawn(process.execPath, [
-        serveEntryPath(), 'serve', '--agent', String(agent), '--port', String(port), '--host', host,
+        serveEntryPath(), 'serve', ...target, '--port', String(port), '--host', host,
         ...args,
     ], {
         cwd,
@@ -119,14 +120,14 @@ export async function probeAgentCard(url, { timeoutMs = 5_000, fetchImpl = fetch
 export async function startGeneratedAgents({
     orchestratorPort = 8777, workerPort, cwd = CLI_ROOT, orchestratorCwd = cwd, workerCwd = cwd, host = '127.0.0.1',
     extraArgs = ['--local'], env = process.env, probe = probeAgentCard, log = () => {}, detached = false,
-    startupTimeoutMs = 30_000, probeIntervalMs = 500,
+    startupTimeoutMs = 30_000, probeIntervalMs = 500, skipWorker = false,
     spawnProcess = spawnServeProcess, assertPortsAvailable = assertAgentPortsAvailable,
     terminateAgent = terminateAgentOnPort,
 }) {
-    if (!workerPort) throw new Error('startGeneratedAgents requires workerPort.');
+    if (!workerPort && !skipWorker) throw new Error('startGeneratedAgents requires workerPort.');
     const targets = [
         { agent: 'orchestrator', port: orchestratorPort },
-        { agent: 'worker', port: workerPort },
+        ...(skipWorker ? [] : [{ agent: 'worker', port: workerPort }]),
     ];
     const probes = [];
     const requireManaged = extraArgs.includes('--control-plane');
