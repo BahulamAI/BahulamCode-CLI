@@ -309,3 +309,116 @@ test('compilePluginAgent compiles plugin-bundled agents/*.yaml and serves hosted
     const blockedOut = await sendHosted('Inspect blocked-db');
     assert.match(blockedOut, /Blocked by tenant DAP policy/);
 });
+
+test('hosted substrate=backend enforces product-agnostic bridgeToken on non-loopback and authenticates /_bahulam/spec + /_bahulam/tools/execute', async t => {
+    const keys = ['BAHULAM_HOME', 'BAHULAM_BRIDGE_TOKEN'];
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const fixture = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'bahulam-bridge-auth-')));
+    const home = path.join(fixture, 'home');
+    const pluginDir = path.join(home, 'plugins', 'demo-bridge');
+    const servers = [];
+    t.after(async () => {
+        for (const key of keys) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+        await Promise.all(servers.filter(server => server.listening).map(close));
+        await fs.rm(fixture, { recursive: true, force: true });
+    });
+
+    await fs.mkdir(path.join(pluginDir, 'agents', 'prompts'), { recursive: true });
+    await fs.mkdir(path.join(pluginDir, 'tools'), { recursive: true });
+    await fs.writeFile(path.join(pluginDir, 'plugin.yaml'), [
+        'apiVersion: bahulam.plugin/1',
+        'kind: Plugin',
+        'metadata: { name: demo-bridge, version: 0.1.0 }',
+        'config:',
+        '  tools:',
+        '    - name: ping',
+        '      description: Ping target',
+        '      tool: ./tools/ping.mjs',
+        '      parameters:',
+        '        type: object',
+        '        properties: { target: { type: string } }',
+        '        required: [target]',
+    ].join('\n'));
+    await fs.writeFile(path.join(pluginDir, 'tools', 'ping.mjs'),
+        "export function call({ target }) { return { success: true, output: { pong: target } }; }\n");
+    await fs.writeFile(path.join(pluginDir, 'agents', 'prompts', 'ping.md'), 'Ping targets.\n');
+    await fs.writeFile(path.join(pluginDir, 'agents', 'ping-worker.yaml'), [
+        'apiVersion: agents.bahulam.ai/v1',
+        'kind: Agent',
+        'metadata: { id: plugin.demo-bridge.ping-worker, version: 1, name: Ping Worker }',
+        'spec:',
+        '  role: worker',
+        '  instructions: ./prompts/ping.md',
+        '  model: { policy: platform-default, route: platform }',
+        '  skills: [{ id: bridge.ping, name: Ping }]',
+        '  tools: { allow: [plugin.demo-bridge.ping] }',
+        '  execution: { kind: a2a, access: read-only }',
+        '  limits: { max_turns: 4, timeout_seconds: 30 }',
+        '  runtime: { capabilities: [streaming, a2a] }',
+    ].join('\n'));
+
+    process.env.BAHULAM_HOME = home;
+    delete process.env.BAHULAM_BRIDGE_TOKEN;
+    const approved = ['plugin.demo-bridge.ping'];
+    const compiled = await compilePluginAgent({ pluginName: 'demo-bridge', approvedIds: approved });
+
+    // 1. Non-loopback substrate=backend without bridgeToken fails closed
+    await assert.rejects(
+        runA2AServer({ agentSpec: compiled.artifact, approvedTools: approved, local: false, host: '0.0.0.0', port: 0, substrate: 'backend', emit() {} }),
+        /requires a bridge token/i,
+    );
+
+    // 2. Short bridgeToken fails closed
+    await assert.rejects(
+        runA2AServer({ agentSpec: compiled.artifact, approvedTools: approved, local: false, host: '127.0.0.1', port: 0, substrate: 'backend', bridgeToken: 'too-short', emit() {} }),
+        /at least 32 characters/i,
+    );
+
+    // 3. Hosted substrate=backend with valid 32+ char bridgeToken authenticates /_bahulam/spec and /_bahulam/tools/execute
+    const token = 'a'.repeat(48);
+    const reservation = createServer();
+    const port = await listen(reservation);
+    await close(reservation);
+    const server = await runA2AServer({
+        agentSpec: compiled.artifact,
+        approvedTools: approved,
+        local: false,
+        host: '127.0.0.1',
+        port,
+        substrate: 'backend',
+        bridgeToken: token,
+        emit() {},
+    });
+    servers.push(server);
+
+    // Unauthenticated requests rejected with 401
+    assert.equal((await fetch(`http://127.0.0.1:${port}/_bahulam/spec`)).status, 401);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/_bahulam/tools/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_name: 'plugin__demo-bridge__ping', arguments: { target: 'db-1' } }),
+    })).status, 401);
+
+    // Authenticated via Authorization: Bearer
+    const specResp = await fetch(`http://127.0.0.1:${port}/_bahulam/spec`, {
+        headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(specResp.status, 200);
+    const specJson = await specResp.json();
+    assert.equal(specJson.agentId, 'plugin.demo-bridge.ping-worker');
+    assert.equal(specJson.definitionHash, compiled.definitionHash);
+
+    // Authenticated via X-Bahulam-Bridge-Token
+    const execResp = await fetch(`http://127.0.0.1:${port}/_bahulam/tools/execute`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Bahulam-Bridge-Token': token },
+        body: JSON.stringify({ tool_name: 'plugin__demo-bridge__ping', arguments: { target: 'db-1' } }),
+    });
+    assert.equal(execResp.status, 200);
+    const execJson = await execResp.json();
+    assert.equal(execJson.success, true);
+    assert.deepEqual(execJson.output, { pong: 'db-1' });
+});

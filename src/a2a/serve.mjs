@@ -17,7 +17,8 @@ import {
 } from '@a2a-js/sdk/server/express';
 import { dispatch } from '../orchestration/dispatch.mjs';
 import { realpathSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { defaultRedactor } from '../events/redaction.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { resolveGatewayUrl } from '../core/backend-url.mjs';
 import { readWorkbenchRegistry, RemoteTriggerTool } from '../tools/remote-trigger.mjs';
@@ -45,11 +46,37 @@ import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
  * iterator loop observes between events.
  */
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function matchesSecret(expected, supplied) {
+    if (typeof expected !== 'string' || typeof supplied !== 'string' || !expected) return false;
+    const a = Buffer.from(expected);
+    const b = Buffer.from(supplied);
+    return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function extractBridgeToken(req) {
+    const header = req.get('X-Bahulam-Bridge-Token');
+    if (typeof header === 'string' && header.trim()) return header.trim();
+    const auth = req.get('Authorization');
+    if (typeof auth === 'string' && auth.toLowerCase().startsWith('bearer ')) {
+        return auth.slice(7).trim();
+    }
+    return '';
+}
+
 /** Resolve the target agent/workflow and build a request-handler + executor pair. */
-export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null, allowDeclaredPolicies = false, preflightTool = null, substrate = 'direct' }) {
+export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0.0.1', local = false, sandboxCompose = null, controlPlane = null, preflightGateway = false, emit = console.log, agentSpec = null, approvedTools = [], workbenchInstance = null, allowDeclaredPolicies = false, preflightTool = null, substrate = 'direct', bridgeToken = process.env.BAHULAM_BRIDGE_TOKEN || null }) {
     if (!['direct', 'backend'].includes(substrate)) throw new Error('A2A substrate must be direct or backend.');
-    if (substrate === 'backend' && !local) {
-        throw new Error('The backend tool-execution substrate requires a local Workbench peer-authenticated runtime.');
+    const resolvedBridgeToken = typeof bridgeToken === 'string' && bridgeToken.trim() ? bridgeToken.trim() : null;
+    if (resolvedBridgeToken) {
+        if (resolvedBridgeToken.length < 32) {
+            throw new Error('Bridge token must be at least 32 characters.');
+        }
+        defaultRedactor.registerValue(resolvedBridgeToken, 'bridge-token');
+    }
+    if (substrate === 'backend' && !local && !LOOPBACK_HOSTS.has(host) && !resolvedBridgeToken) {
+        throw new Error('Hosted substrate=backend on a non-loopback listener requires a bridge token (BAHULAM_BRIDGE_TOKEN).');
     }
     if (workbenchInstance && (!agentSpec || !/^[a-f0-9-]{36}$/.test(workbenchInstance))) {
         throw new Error('A Workbench worker instance requires a compiled AgentSpec and a process identity.');
@@ -345,7 +372,14 @@ let observe = () => {};
         next();
     });
     if (compiled && substrate === 'backend') {
-        app.get('/_bahulam/spec', (_req, res) => res.json({
+        const requireBridgeAuth = (req, res, next) => {
+            if (resolvedBridgeToken && !matchesSecret(resolvedBridgeToken, extractBridgeToken(req))) {
+                return res.sendStatus(401);
+            }
+            if (!ready) return res.sendStatus(503);
+            return next();
+        };
+        app.get('/_bahulam/spec', requireBridgeAuth, (_req, res) => res.json({
             agentId: compiled.spec.metadata.id,
             name: compiled.spec.metadata.name,
             description: compiled.spec.metadata.description ?? '',
@@ -358,7 +392,7 @@ let observe = () => {};
             limits: compiled.spec.limits,
             tools: compiled.executor.listPluginToolSchemas(),
         }));
-        app.post('/_bahulam/tools/execute', express.json({ limit: '1mb' }), async (req, res) => {
+        app.post('/_bahulam/tools/execute', requireBridgeAuth, express.json({ limit: '1mb' }), async (req, res) => {
             if (draining) return res.status(503).json({ success: false, output: 'Worker is draining.' });
             const toolName = String(req.body?.tool_name || req.body?.name || '').trim();
             const args = req.body?.arguments && typeof req.body.arguments === 'object' ? req.body.arguments : {};
