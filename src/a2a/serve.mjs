@@ -62,7 +62,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     const compiled = agentSpec
         ? await (await import('../agents/agent-spec-local.mjs')).loadCompiledAgent({ artifact: agentSpec, approvedIds: approvedTools, cwd })
         : null;
-    if (compiled) agent = compiled.agent.slug;
+    if (compiled) agent = compiled.orchestrator ? 'orchestrator' : compiled.agent.slug;
     if (sandboxCompose && (!local || agent !== 'worker')) throw new Error('--sandbox-compose requires a local Workbench worker.');
     const peerToken = local && readWorkbenchPeerToken();
     if (local && !peerToken) throw new Error('Run workbench init before starting a local A2A server.');
@@ -77,7 +77,8 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
 let observe = () => {};
     if (local && !workflow && (compiled || ['orchestrator', 'worker'].includes(agent))) {
         try {
-            const discovered = workbenchInstance ? { id: 'repo-' + compiled.spec.scope.id }
+            const discovered = compiled?.orchestrator ? { id: 'orchestrator' }
+                : workbenchInstance ? { id: 'repo-' + compiled.spec.scope.id }
                 : registeredAgent ?? findLocalAgent(agent, port, host, false, compiled?.agent.slug);
             observe = createRunJournal(discovered.id, managed ? 'managed' : sandboxCompose ? 'sandbox' : 'local');
         } catch {
@@ -142,10 +143,13 @@ let observe = () => {};
             try {
                 const workerId = userMessage.metadata?.workbenchWorkerId;
                 const operation = userMessage.metadata?.workbenchOperation;
-                if (compiled && (workerId !== undefined || operation !== undefined)) {
+                if (compiled && !compiled.orchestrator && (workerId !== undefined || operation !== undefined)) {
                     throw new Error('A compiled local worker accepts direct tasks without Workbench routing metadata.');
                 }
                 if (operation !== undefined && operation !== 'sandbox-exec') throw new Error('Unknown Workbench operation.');
+                if (compiled?.orchestrator && (workerId === undefined || operation !== undefined)) {
+                    throw new Error('The compiled orchestrator accepts workbench delegate requests to registered repo workers.');
+                }
                 if (managed) {
                     attempt = await managed.claim({ dispatchRef: workbenchDispatchRef, taskId, instruction, workerId, operation });
                     await managed.record(attempt, 'started');
@@ -165,7 +169,7 @@ let observe = () => {};
                     let delegatedUsage = null;
                     let delegatedToolCalls = 0;
                     const output = await RemoteTriggerTool.call({ endpoint: worker.agent_card_url, task: instruction, protocol: 'a2a', operation,
-                        dispatchRef, parentTaskId: taskId, onTask: task => { receipt = task; }, onUsage: usage => { delegatedUsage = usage; },
+                        dispatchRef, parentTaskId: taskId, ...(compiled?.orchestrator ? { signal: signal.signal } : {}), onTask: task => { receipt = task; }, onUsage: usage => { delegatedUsage = usage; },
                         onToolCalls: count => { delegatedToolCalls = count; } });
                     check();
                     const ok = !output.startsWith('A2A error:');
@@ -231,7 +235,7 @@ let observe = () => {};
                         if (event.type === 'tool_call' || event.type === 'tool_done') {
                             if (event.type === 'tool_call') toolCalls += 1;
                             const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer,
-                                _plugin: plugin, toolId } = event.data || {};
+                                _plugin: plugin, toolId, toolProvider, toolProviderVersion, toolSchemaHash } = event.data || {};
                             const toolName = tool?.toLowerCase();
                             trace(event.type === 'tool_call' ? 'tool.started' : 'tool.finished', {
                                 tool: shortIdentifier(tool), callId: shortIdentifier(call_id), durationMs: numberOrNull(duration_ms),
@@ -239,7 +243,7 @@ let observe = () => {};
                                 skill: toolName === 'skill' || toolName === 'skill_view' ? shortIdentifier(args?.skill || args?.name) : undefined,
                                 subagent: toolName === 'delegate' ? shortIdentifier(delegatedAgent?.slug || args?.agent || args?.slug || args?.name || args?.sub_agent) : undefined,
                                 mcpServer: shortIdentifier(mcpServer),
-                                ...(compiled ? { plugin: shortIdentifier(plugin), toolId } : {}),
+                                ...(compiled ? { plugin: shortIdentifier(plugin), toolId, toolProvider, toolProviderVersion, toolSchemaHash } : {}),
                             });
                             if (event.type === 'tool_done') traceDocumentTools(trace, event.data);
                         }
@@ -437,7 +441,7 @@ export function buildAgentCard({ agent, workflow, host = '127.0.0.1', port = 877
         ? `Bahulam agent '${agent}' (npm-installed, A2A peer). Handles tasks autonomously via its sub-agent setup.`
         : `Bahulam workflow '${workflow}' (npm-installed, A2A peer).`;
     const entry = spec ? {
-        capabilities: { streaming: true, pushNotifications: false, extendedAgentCard: false,
+        capabilities: { streaming: spec.runtime.capabilities.includes('streaming'), pushNotifications: false, extendedAgentCard: false,
             extensions: ['bahulam:agent-spec-sha256:' + spec.definitionHash] },
         skills: spec.skills,
     } : agentSkills(agent, workflow);

@@ -61,7 +61,7 @@ const ORCHESTRATOR_AGENT = {
  * Prepare PRD-122 workstation configuration. Agent routes are selected by
  * Workbench mode; this setup owns only the workstation OpenSandbox Compose service.
  */
-export async function runSetup({ cwd, composeDir, dryRun = false, env = process.env, mode = 'local', compiledWorker = false, requestedOrchestratorPort = null }) {
+export async function runSetup({ cwd, composeDir, dryRun = false, env = process.env, mode = 'local', compiledWorker = false, compiledOrchestrator = false, requestedOrchestratorPort = null }) {
     const projectRoot = path.resolve(cwd);
     const deployDir = composeDir;
     if (deployDir && !fs.existsSync(path.join(deployDir, 'docker-compose.yml'))) {
@@ -79,7 +79,7 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
     const globalAgentDir = path.join(bahulamHome(), 'agents');
     const registryPath = path.join(globalFactoryDir, 'agent-registry.json');
     const orchestratorPath = path.join(globalAgentDir, 'orchestrator.json');
-    const orchestratorPlan = planOrchestratorDefinition({ globalAgentDir, orchestratorPath });
+    const orchestratorPlan = compiledOrchestrator ? null : planOrchestratorDefinition({ globalAgentDir, orchestratorPath });
     const configPath = path.join(factoryDir, 'config.json');
     const guidePath = path.join(factoryDir, 'README.md');
     const savedRegistry = fs.existsSync(registryPath) ? loadAgentRegistry(registryPath) : { agents: [] };
@@ -94,21 +94,25 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
     const savedPort = savedRoute ? Number(new URL(savedRoute).port) : null;
     const agentPort = savedPort || repoAgentPort(hash, mode);
     const savedOrchestrator = savedRegistry.agents.find(row => row.id === 'orchestrator' || row.id === 'workbench-orchestrator');
+    if (savedOrchestrator?.compiled_worker && !compiledOrchestrator) {
+        throw new Error('This profile uses a compiled orchestrator. Supply --orchestrator-spec-source.');
+    }
     const savedOrchestratorRoute = savedOrchestrator?.routes?.[mode]
         || (savedOrchestrator?.workbench_mode === mode ? savedOrchestrator.agent_card_url : null);
     const savedOrchestratorPort = savedOrchestratorRoute ? Number(new URL(savedOrchestratorRoute).port) : null;
-    if (requestedOrchestratorPort && savedOrchestratorPort && requestedOrchestratorPort !== savedOrchestratorPort) {
-        throw new Error('This Workbench profile already uses orchestrator port ' + savedOrchestratorPort);
+    const bootstrapPort = savedOrchestrator?.compiled_worker?.bootstrap_port ?? savedOrchestratorPort;
+    if (requestedOrchestratorPort && bootstrapPort && requestedOrchestratorPort !== bootstrapPort) {
+        throw new Error('This Workbench profile already uses orchestrator bootstrap port ' + bootstrapPort);
     }
     const orchestratorPort = compiledWorker
         ? savedOrchestratorPort || requestedOrchestratorPort || orchestratorAgentPort(mode)
         : orchestratorAgentPort(mode);
 
-    const filePlans = [{
+    const filePlans = orchestratorPlan ? [{
         file: orchestratorPath,
         content: orchestratorPlan.content,
         options: { preserveExisting: orchestratorPlan.preserveTarget ?? !orchestratorPlan.migrateLegacy },
-    }];
+    }] : [];
     if (serverToml) filePlans.push({
         file: serverToml,
         content: SERVER_TOML_TEMPLATE.replace('codekepler_default', workstationNetwork),
@@ -164,7 +168,7 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
             }
         }
         for (const plan of jsonPlans) writeManagedJson(plan.file, plan.value);
-        if (orchestratorPlan.migrateLegacy) {
+        if (orchestratorPlan?.migrateLegacy) {
             fs.renameSync(orchestratorPlan.legacyPath, orchestratorPlan.legacyBackupPath);
         }
         createRunJournal(`repo-${hash}`, 'init')('workbench.configured', { profiles: configuredProfiles });
@@ -173,7 +177,7 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
 
     const agentCommands = [
         ...(!compiledWorker ? [`bahulam serve --local${mode === 'managed' ? ' --control-plane' : ''} --agent worker --port ${agentPort}`] : []),
-        `bahulam serve --local${mode === 'managed' ? ' --control-plane' : ''} --agent orchestrator --port ${orchestratorPort}`,
+        ...(!compiledOrchestrator ? [`bahulam serve --local${mode === 'managed' ? ' --control-plane' : ''} --agent orchestrator --port ${orchestratorPort}`] : []),
     ];
 
     return {
@@ -192,7 +196,7 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
         repoAgentProfileCount: compiledWorker ? 1 : Object.keys(GENERATED_AGENT_FILES).length,
         repoA2AServerCount: 1,
         agentCommands,
-        migrations: orchestratorPlan.migrateLegacy ? [{ from: orchestratorPlan.legacyPath, to: orchestratorPlan.legacyBackupPath }] : [],
+        migrations: orchestratorPlan?.migrateLegacy ? [{ from: orchestratorPlan.legacyPath, to: orchestratorPlan.legacyBackupPath }] : [],
         writes,
         dryRun,
     };
@@ -276,6 +280,7 @@ function buildAgentRegistry({ projectRoot, hash, agentPort, existingPath, mode =
             routes: orchestratorRoutes,
             workbench_mode: mode,
             ...(compiledWorker && previousOrchestrator?.host_pid ? { host_pid: previousOrchestrator.host_pid, started_at: previousOrchestrator.started_at } : {}),
+            ...(compiledWorker && previousOrchestrator?.compiled_worker ? { compiled_worker: previousOrchestrator.compiled_worker } : {}),
         },
     }));
     if (!compiledWorker) upsertRegistryRow(registry, buildRepositoryRow({

@@ -55,6 +55,7 @@ export const RESERVED_TOOL_NAMES = new Set([
  * Preflight a plugin at `pluginDir`.
  * @param {string} pluginDir  absolute path to the plugin directory
  * @param {object} [opts]
+ * @param {boolean} [opts.staticOnly] Validate without importing tool handlers.
  * @param {Function} [opts.existingPluginNames]  () => Iterable<string>
  *        used to detect collisions with already-installed plugins
  * @returns {Promise<{ok:boolean, errors:string[], warnings:string[], manifest:object|null}>}
@@ -161,7 +162,7 @@ export async function preflightPlugin(pluginDir, opts = {}) {
     const inside = toolModulePath === pluginDir || toolModulePath.startsWith(pluginDir + path.sep);
     if (!inside) errors.push(`Tool "${t}": tool module path escapes the plugin directory`);
     else if (!fs.existsSync(toolModulePath)) errors.push(`Tool "${t}": tool module not found: ${tool.tool}`);
-    else {
+    else if (!opts.staticOnly) {
       try {
         // Cache-bust because a previous install may have imported an older
         // copy at the same path in this process.

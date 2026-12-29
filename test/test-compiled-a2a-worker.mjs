@@ -4,8 +4,11 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { previewLegacyMigration, stageLegacyMigration } from '../src/agents/agent-spec-sources.mjs';
 import { compileInstalledAgent, loadCompiledAgent } from '../src/agents/agent-spec-local.mjs';
 import { parseAgentDefinition } from '../src/agents/parser.mjs';
+import { runWorkbenchInit } from '../src/factory/index.mjs';
+import { loadAgentRegistry } from '../src/sandbox/registry.mjs';
 import { runA2AServer } from '../src/a2a/serve.mjs';
 import { ensureWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
 import { readRecentRunEvents } from '../src/factory/run-journal.mjs';
@@ -34,7 +37,7 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
             else process.env[key] = saved[key];
         }
         await Promise.all(servers.filter(server => server.listening).map(close));
-        await fs.rm(fixture, { recursive: true, force: true });
+        await fs.rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
     await fs.mkdir(authored, { recursive: true });
     await fs.mkdir(plugin, { recursive: true });
@@ -131,6 +134,92 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     assert.ok(events.some(event => event.kind === 'tool.finished' && event.success && event.toolId === approvedIds[0]
         && event.agentId === compiled.agentId && event.definitionHash === compiled.definitionHash));
     assert.ok(events.some(event => event.kind === 'tool.finished' && event.success === false && event.tool === denialTool));
+
+
+    const secondRoot = path.join(fixture, 'repo-b');
+    const legacy = path.join(secondRoot, '.bahulam', 'agents', 'greeting.json');
+    await fs.mkdir(path.dirname(legacy), { recursive: true });
+    const original = JSON.stringify({ name: 'greeting', prompt, tools: ['hello'], maxTurns: 4 });
+    await fs.writeFile(legacy, original);
+    const preview = await previewLegacyMigration({ source: legacy, scope: 'project', toolMap: new Map([['hello', approvedIds[0]]]),
+        timeout: 60, access: 'read-only' });
+    const staged = path.join(await stageLegacyMigration(preview, home), 'greeting.yaml');
+    await assert.rejects(compileInstalledAgent({ cwd: secondRoot, agentId: preview.id, approvedIds }), /approved staged migration/);
+    const migrated = await compileInstalledAgent({ cwd: secondRoot, agentId: preview.id, approvedIds, approvedSource: staged });
+    await fs.mkdir(path.join(home, 'agents'), { recursive: true });
+    const coordinatorSource = path.join(home, 'agents', 'orchestrator.yaml');
+    const coordinatorYaml = [
+        'apiVersion: agents.bahulam.ai/v1', 'kind: Agent', 'metadata:',
+        '  id: workbench.orchestrator', '  version: 1', '  name: Compiled Orchestrator',
+        'spec:', '  role: orchestrator', '  instructions: ./orchestrator.md',
+        '  model: { policy: platform-default, route: platform }',
+        '  skills: [{ id: workbench.delegate, name: Delegate a task }]',
+        '  tools: { allow: [] }', '  delegation: { allowed: true }',
+        '  execution: { kind: a2a, root: ., access: read-only }',
+        '  limits: { max_turns: 1, timeout_seconds: 60 }',
+        '  runtime: { capabilities: [streaming] }',
+    ].join('\n');
+    await fs.writeFile(coordinatorSource, coordinatorYaml);
+    await fs.writeFile(path.join(home, 'agents', 'orchestrator.md'), 'Forward explicit tasks to registered repo workers.');
+    const coordinatorPortHolder = createServer();
+    const coordinatorPort = await listen(coordinatorPortHolder);
+    await close(coordinatorPortHolder);
+    const initialize = dir => runWorkbenchInit(['--local', '--a2a-only', '--skip-index', '--dir', dir,
+        ...(dir === secondRoot ? ['--agent-spec-id', preview.id, '--approve-source', staged] : ['--agent-spec-source', source]),
+        '--approve-tool', approvedIds[0],
+        '--orchestrator-spec-source', 'agents/orchestrator.yaml', '--orchestrator-port', String(coordinatorPort)]);
+    try {
+        const first = (await initialize(repo)).steps['agent-config'];
+        const second = (await initialize(secondRoot)).steps['agent-config'];
+        assert.equal(first.compiledOrchestrator.action, 'started');
+        assert.equal(second.compiledOrchestrator.action, 'reused');
+        assert.equal(second.compiledOrchestrator.pid, first.compiledOrchestrator.pid);
+        const persisted = loadAgentRegistry();
+        const coordinator = persisted.agents.find(row => row.id === 'orchestrator');
+        assert.equal(coordinator.compiled_worker.definition_id, 'workbench.orchestrator');
+        const card = await (await fetch(coordinator.agent_card_url)).json();
+        assert.deepEqual(card.skills.map(skill => skill.id), ['workbench.delegate']);
+        assert.ok(card.capabilities.extensions.includes('bahulam:agent-spec-sha256:' + coordinator.compiled_worker.definition_hash));
+        const worker = persisted.agents.find(row => row.project_root === secondRoot);
+        assert.equal(worker.compiled_worker.definition_hash, migrated.definitionHash);
+        assert.equal(await fs.readFile(legacy, 'utf8'), original);
+        const callsBefore = modelOffers.length;
+        const delegate = delegateTo => RemoteTriggerTool.call({
+            endpoint: coordinator.agent_card_url, task: 'Greet Sunitha.', delegateTo, protocol: 'a2a', timeout: 15000,
+        });
+        assert.match(await delegate(worker.id), /Hello, Sunitha!/);
+        assert.equal(modelOffers.length - callsBefore, 2);
+        assert.match(await delegate('repo-unregistered'), /not registered/);
+        assert.equal(modelOffers.length - callsBefore, 2);
+        const stagedYaml = await fs.readFile(staged, 'utf8');
+        await fs.writeFile(staged, stagedYaml + '\n');
+        await assert.rejects(initialize(secondRoot), /Staged migration changed/);
+        assert.equal(loadAgentRegistry().agents.find(row => row.id === worker.id).host_pid, worker.host_pid);
+        assert.match(await delegate(worker.id), /Hello, Sunitha!/);
+        await fs.writeFile(staged, stagedYaml);
+        const workerPids = persisted.agents.filter(row => row.kind === 'repository').map(row => row.host_pid);
+        await fs.writeFile(coordinatorSource, coordinatorYaml.replace('version: 1', 'version: 2').replace('Compiled Orchestrator', 'Updated Orchestrator'));
+        const replacement = (await initialize(repo)).steps['agent-config'].compiledOrchestrator;
+        assert.equal(replacement.action, 'replaced');
+        assert.equal(replacement.previousWorkerRetired, true);
+        assert.notEqual(replacement.pid, coordinator.host_pid);
+        assert.deepEqual(loadAgentRegistry().agents.filter(row => row.kind === 'repository').map(row => row.host_pid), workerPids);
+        coordinator.agent_card_url = replacement.route;
+        coordinator.host_pid = replacement.pid;
+        assert.match(await delegate(worker.id), /Hello, Sunitha!/);
+        const reopened = await runWorkbenchInit(['--local', '--a2a-only', '--skip-index', '--dir', secondRoot]);
+        assert.equal(reopened.steps['agent-config'].compiledWorker.pid, worker.host_pid);
+        assert.equal(reopened.steps['agent-config'].compiledOrchestrator.pid, replacement.pid);
+        await fs.writeFile(coordinatorSource, coordinatorYaml.replace('allowed: true', 'allowed: false'));
+        await assert.rejects(initialize(repo), /requires Workbench scope/);
+        assert.equal(loadAgentRegistry().agents.find(row => row.id === 'orchestrator').host_pid, coordinator.host_pid);
+        assert.match(await delegate(worker.id), /Hello, Sunitha!/);
+    } finally {
+        for (const row of loadAgentRegistry().agents) {
+            if (!row.compiled_worker || !row.host_pid) continue;
+            try { process.kill(row.host_pid); } catch { /* Already stopped. */ }
+        }
+    }
 
     const spec = JSON.parse(await fs.readFile(compiled.artifact, 'utf8'));
     await fs.appendFile(path.join(plugin, spec.tools.bindings[0].implementation), '\n// local fixture drift\n');

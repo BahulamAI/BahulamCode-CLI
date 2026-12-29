@@ -11,6 +11,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { JSON_SCHEMA, load } from 'js-yaml';
+import { parseDefinition } from './agent-spec-compiler.mjs';
 import { parseAgentDefinition } from './parser.mjs';
 import { bahulamHome } from '../core/paths.mjs';
 
@@ -49,6 +51,17 @@ export class AgentLoader {
                 const filePath = path.join(dir, entry.name);
                 try {
                     const content = fs.readFileSync(filePath, 'utf-8');
+                    const possiblyCompiled = ['.yaml', '.yml'].includes(ext) && content.includes('agents.bahulam.ai/');
+                    const yaml = possiblyCompiled ? load(content, { schema: JSON_SCHEMA }) : null;
+                    if (yaml?.kind === 'Agent' || String(yaml?.apiVersion).startsWith('agents.bahulam.ai/')) {
+                        const { definition } = parseDefinition({ filename: entry.name, yaml: content });
+                        if (dir === this.searchPaths[0] && definition.spec.execution.kind === 'local') {
+                            const { id, name, aliases, description } = definition.metadata;
+                            this._register({ slug: aliases?.[0] || id.split('.').at(-1), name, aliases, description,
+                                role: definition.spec.role, tools: [], compiledDefinitionId: id }, filePath);
+                        }
+                        continue;
+                    }
                     const agent = parseAgentDefinition(content, ext);
                     this._register(agent, filePath);
                 } catch (err) {

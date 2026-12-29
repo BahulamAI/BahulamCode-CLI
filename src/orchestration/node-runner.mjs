@@ -1,5 +1,7 @@
 import { instructionContext } from '../core/context-envelope.mjs';
 import { loadProjectContext } from '../core/project-context-loader.mjs';
+import { loadApprovedInvocation } from '../agents/agent-spec-approvals.mjs';
+import { resolveGatewayUrl } from '../core/backend-url.mjs';
 import { LocalAgent } from '../core/local-agent.mjs';
 import { backgroundTasks } from '../core/background-tasks.mjs';
 import { classifyShell, TIERS } from '../core/risk-tier.mjs';
@@ -27,6 +29,12 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
   }
   if (node.type === 'service') {
     yield* namespaceNodeEvents(runServiceNode(node, ctx, options), { node, runId: options.runId });
+    return;
+  }
+  const cwd = ctx.cwd || process.cwd();
+  const approved = await loadApprovedInvocation({ cwd, agent });
+  if (approved) {
+    yield* namespaceNodeEvents(runApprovedNode(node, instruction, ctx, options, approved, cwd), { node, runId: options.runId });
     return;
   }
   const effectiveAgent = withEffectiveTools(node, agent);
@@ -94,6 +102,53 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
   const projectContext = loadProjectContext({ cwd: ctx.cwd || process.cwd() });
   ctx.onInstructionFiles?.(projectContext.files.filter(file => file.label === 'AGENTS.md' && file.content));
   yield* namespaceNodeEvents(localAgent.execute(instruction, instructionContext(projectContext, ctx.toolExecutor.getAgentContext?.())), { node, runId: options.runId });
+}
+
+async function* runApprovedNode(node, instruction, ctx, options, { spec, executor }, cwd) {
+  const gatewayToken = ctx.gatewayToken || ctx.auth?.token;
+  if (!gatewayToken) throw new Error('Sign in to run a platform AgentSpec.');
+  if (node.model) throw new Error('A workflow cannot override the approved AgentSpec model policy.');
+  const narrowed = node.tools?.length ? new Set(node.tools) : null;
+  const schemas = executor.listPluginToolSchemas().filter((tool, index) =>
+    !narrowed || narrowed.has(tool.name) || narrowed.has(spec.tools.bindings[index].id));
+  const allowed = new Set(schemas.map(tool => tool.name));
+  const agent = new LocalAgent({
+    cwd,
+    gatewayUrl: ctx.gatewayUrl || resolveGatewayUrl(),
+    gatewayToken,
+    routePreference: ctx.routePreference,
+    keyFromEnv: ctx.keyFromEnv,
+    sessionId: ctx.sessionId,
+    model: ctx.defaultModel || null,
+    systemPromptOverride: spec.prompt,
+    maxTurns: spec.limits.max_turns,
+    toolAllowlist: new Set(),
+    exactToolAllowlist: true,
+    extraToolSchemas: schemas,
+    toolExecutor: {
+      execute: (name, args) => allowed.has(name)
+        ? executor.execute(name, args) : { success: false, output: 'Tool is outside the compiled allowlist: ' + name },
+    },
+    onModelUsage: ctx.onModelUsage,
+  });
+  const cancel = () => agent.cancel();
+  const timeout = setTimeout(cancel, spec.limits.timeout_seconds * 1000);
+  if (options.signal?.aborted) {
+    clearTimeout(timeout);
+    throw options.signal.reason || new Error('Agent execution was cancelled.');
+  }
+  options.signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    const context = loadProjectContext({ cwd });
+    ctx.onInstructionFiles?.(context.files.filter(file => file.label === 'AGENTS.md' && file.content));
+    for await (const event of agent.execute(instruction, instructionContext(context))) {
+      yield { ...event, data: { ...event.data, agentDefinitionId: spec.metadata.id,
+        agentDefinitionVersion: spec.metadata.version, definitionHash: spec.definitionHash } };
+    }
+  } finally {
+    clearTimeout(timeout);
+    options.signal?.removeEventListener('abort', cancel);
+  }
 }
 
 // A job node runs a process instead of an LLM. It blocks its graph edge

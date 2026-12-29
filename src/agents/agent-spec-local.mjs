@@ -4,7 +4,9 @@ import path from 'node:path';
 import Ajv from 'ajv';
 import { bahulamHome, projectHash } from '../core/paths.mjs';
 import { createPluginToolExecutor } from '../plugins/executor.mjs';
+import { approvedInstallDigest } from '../plugins/installation-approvals.mjs';
 import { PluginRegistry } from '../plugins/registry.mjs';
+import { localToolProviders } from './agent-spec-tool-providers.mjs';
 import {
     compileAgentDefinitions, parseDefinition, resolveInstructionPath, resolveToolBinding, verifyAgentSpec,
 } from './agent-spec-compiler.mjs';
@@ -20,11 +22,11 @@ function relativeTo(root, filename) {
     return relative.split(path.sep).join('/');
 }
 
-async function installedCatalog(approvedIds) {
+async function installedCatalog(approvedIds, cwd, requested) {
+    approvedIds = [...new Set(approvedIds)].filter(id => requested.includes(id));
     const approved = new Set(approvedIds);
     const registry = new PluginRegistry().scan();
-    const tools = [];
-    const handlers = new Map();
+    const { tools, handlers } = await localToolProviders(approvedIds, cwd);
     for (const manifest of registry.list()) {
         const provider = { id: manifest.metadata.name, version: manifest.metadata.version };
         for (const tool of manifest.config.tools || []) {
@@ -36,31 +38,47 @@ async function installedCatalog(approvedIds) {
             const pluginRoot = await fs.realpath(manifest._dir);
             const handler = await fs.realpath(path.resolve(pluginRoot, tool.tool));
             const implementation = relativeTo(pluginRoot, handler);
-            const implementationHash = digest(await fs.readFile(handler));
+            const handlerHash = digest(await fs.readFile(handler));
+            const packageHash = await approvedInstallDigest(pluginRoot, manifest.metadata);
+            const implementationHash = packageHash ? digest(JSON.stringify([handlerHash, packageHash])) : handlerHash;
             tools.push({ id, provider, implementation, implementationHash, inputSchema: tool.input_schema,
                 permissions: [], enabled: true, allowed: true });
-            handlers.set(id, { manifest, tool, handler, implementationHash });
+            handlers.set(id, { manifest, tool, handler, handlerHash, pluginRoot, packageHash });
         }
     }
-    return { version: CATALOG_VERSION, tools, handlers };
+    return { version: requested.some(id => !id.startsWith('plugin.')) ? 'compiled-local-tools/v1' : CATALOG_VERSION, tools, handlers };
 }
 
 /** Developer-only compilation. Approval is supplied explicitly by the local caller. */
-export async function compileInstalledAgent({ source, cwd, approvedIds, dryRun = false }) {
+export async function compileInstalledAgent({ source, cwd, approvedIds, dryRun = false, scopeKind = 'project', agentId, approvedSource, workbench }) {
     const root = await fs.realpath(cwd);
-    const filename = await fs.realpath(path.resolve(root, source));
-    const logical = relativeTo(root, filename);
-    const yaml = await fs.readFile(filename, 'utf8');
+    if (agentId && (source || scopeKind !== 'project')) throw new Error('Select a project agent by source or resolved ID, not both');
+    if (!agentId && (approvedSource || workbench)) throw new Error('Source approval and Workbench discovery require a resolved agent ID');
+    const selected = agentId && await (await import('./agent-spec-sources.mjs')).selectProjectAgent({
+        project: root, agentId, approvedSource, workbench,
+    });
+    const filename = await fs.realpath(path.resolve(root, selected?.source || source));
+    const staged = selected?.stage;
+    const logical = staged ? 'migration/' + agentId + '/' + relativeTo(staged, filename) : relativeTo(root, filename);
+    const yaml = staged ? selected.yamlText : await fs.readFile(filename, 'utf8');
     const { definition } = parseDefinition({ filename: logical, yaml });
+    if (agentId && definition.metadata.id !== agentId) throw new Error('Selected definition identity changed');
     const instructionPath = resolveInstructionPath(logical, definition.spec.instructions);
-    const instruction = await fs.realpath(path.resolve(root, instructionPath));
-    relativeTo(root, instruction);
-    const catalog = await installedCatalog(approvedIds);
+    let instructionText = selected?.instructionText;
+    if (!staged) {
+        const instruction = await fs.realpath(path.resolve(root, instructionPath));
+        relativeTo(root, instruction);
+        instructionText = await fs.readFile(instruction, 'utf8');
+    }
+    if (definition.spec.execution.access !== 'read-write' && definition.spec.tools.allow.includes('builtin.write_file')) {
+        throw new Error('builtin.write_file requires a read-write execution scope');
+    }
+    const catalog = await installedCatalog(approvedIds, root, definition.spec.tools.allow);
     const [result] = compileAgentDefinitions({
         sources: [{ filename: logical, yaml }],
-        scope: { kind: 'project', id: projectHash(root) },
+        scope: { kind: scopeKind, id: projectHash(root) },
         catalog,
-        instructions: new Map([[instructionPath, await fs.readFile(instruction, 'utf8')]]),
+        instructions: new Map([[instructionPath, instructionText]]),
     });
     const candidate = { agentId: result.id, definitionHash: result.definitionHash,
         definitionVersion: definition.metadata.version, json: result.json };
@@ -103,23 +121,33 @@ export async function writeCompiledAgent({ cwd, candidate }) {
     return receipt;
 }
 
-export async function loadCompiledAgent({ artifact, json, approvedIds, cwd }) {
+export async function loadCompiledAgent({ artifact, json, approvedIds, cwd, inProcess = false }) {
     const spec = verifyAgentSpec(json ?? await fs.readFile(artifact, 'utf8'));
-    if (spec.scope.kind !== 'project' || spec.scope.id !== projectHash(cwd)
-        || spec.execution.kind !== 'a2a' || spec.execution.root !== '.' || spec.execution.access !== 'read-only'
+    const orchestrator = spec.scope.kind === 'workbench';
+    if ((!orchestrator && spec.scope.kind !== 'project') || spec.scope.id !== projectHash(cwd)
+        || (inProcess ? orchestrator || !['local', 'plugin'].includes(spec.execution.kind)
+            : spec.execution.kind !== 'a2a' || spec.execution.access !== 'read-only')
+        || spec.execution.root !== '.'
+        || (spec.tools.allow.includes('builtin.write_file') && spec.execution.access !== 'read-write')
+        || (orchestrator && spec.execution.access !== 'read-only')
         || spec.limits.timeout_seconds > 2147483
-        || spec.delegation.allowed || spec.model.policy !== 'platform-default' || spec.model.route !== 'platform'
+        || spec.model.policy !== 'platform-default' || spec.model.route !== 'platform'
         || spec.runtime.capabilities.some(capability => capability !== 'streaming')
-        || !spec.tools.allow.length || !spec.tools.allow.every(id => id.startsWith('plugin.'))) {
-        throw new Error('Compiled worker requires a matching project, read-only local A2A, platform model policy and approved plugin tools');
+        || (orchestrator
+            ? projectHash(cwd) !== projectHash(bahulamHome()) || spec.metadata.id !== 'workbench.orchestrator'
+                || spec.role !== 'orchestrator' || !spec.delegation.allowed || spec.tools.allow.length > 0
+            : spec.delegation.allowed || (!inProcess && !spec.tools.allow.length))) {
+        throw new Error(orchestrator
+            ? 'The compiled orchestrator requires Workbench scope, read-only access, delegation and no tools.'
+            : 'Compiled profile is incompatible with this runtime, project, or tool policy.');
     }
-    const catalog = await installedCatalog(approvedIds);
+    const catalog = await installedCatalog(approvedIds, cwd, spec.tools.allow);
     if (spec.catalogVersion !== catalog.version) throw new Error('Compiled tool catalog version differs from the local adapter');
     const tools = new Map();
     const validator = new Ajv({ strict: false, ownProperties: true });
     for (const pin of spec.tools.bindings) {
         const current = resolveToolBinding(pin.id, catalog.tools);
-        if (current.schemaHash !== pin.schemaHash || current.provider.version !== pin.provider.version
+        if (current.schemaHash !== pin.schemaHash || current.provider.id !== pin.provider.id || current.provider.version !== pin.provider.version
             || current.implementationHash !== pin.implementationHash || current.implementation !== pin.implementation) {
             throw new Error('Installed tool differs from compiled binding: ' + pin.id);
         }
@@ -130,8 +158,9 @@ export async function loadCompiledAgent({ artifact, json, approvedIds, cwd }) {
     }
     return {
         spec,
+        orchestrator,
         agent: { slug: spec.metadata.id, name: spec.metadata.name, role: spec.role, prompt: spec.prompt,
-            tools: [...tools.keys()], readOnly: true, max_iterations: spec.limits.max_turns },
+            tools: [...tools.keys()], readOnly: spec.execution.access === 'read-only', max_iterations: spec.limits.max_turns },
         executor: {
             listRunnables: () => [],
             listPluginToolSchemas: () => [...tools.values()].map(tool => ({
@@ -141,16 +170,23 @@ export async function loadCompiledAgent({ artifact, json, approvedIds, cwd }) {
                 const tool = tools.get(name);
                 if (!tool) return { success: false, output: 'Tool is outside the compiled allowlist: ' + name };
                 if (!tool.validate(args)) return { success: false, output: 'Tool arguments do not match its compiled schema', _plugin: tool.pin.provider.id };
-                tool.executor ||= (async () => {
-                    if (digest(await fs.readFile(tool.handler)) !== tool.implementationHash) {
-                        throw new Error('Plugin handler changed after worker startup: ' + tool.pin.id);
+                const evidence = { toolId: tool.pin.id, toolProvider: tool.pin.provider.id,
+                    toolProviderVersion: tool.pin.provider.version, toolSchemaHash: tool.pin.schemaHash };
+                if (tool.execute) {
+                    try { return { ...await tool.execute(args, tool.pin), ...evidence }; }
+                    catch (error) { return { success: false, output: error.message, ...evidence }; }
+                }
+                try {
+                    if (digest(await fs.readFile(tool.handler)) !== tool.handlerHash
+                        || (tool.packageHash && await approvedInstallDigest(tool.pluginRoot, tool.manifest.metadata) !== tool.packageHash)) {
+                        throw new Error('Plugin files changed after startup: ' + tool.pin.id);
                     }
-                    return createPluginToolExecutor({
-                        ...tool.manifest, config: { ...tool.manifest.config, tools: [tool.tool] },
-                    });
-                })();
+                } catch (error) { return { success: false, output: error.message, ...evidence }; }
+                tool.executor ||= createPluginToolExecutor({
+                    ...tool.manifest, config: { ...tool.manifest.config, tools: [tool.tool] },
+                });
                 const result = await (await tool.executor).execute(tool.tool.name, args);
-                return { ...result, toolId: tool.pin.id };
+                return { ...result, ...evidence };
             },
         },
     };

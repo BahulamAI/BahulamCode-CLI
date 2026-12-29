@@ -1,5 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
+import { approvedWorkbenchCandidate } from '../agents/agent-spec-approvals.mjs';
+import { bahulamHome } from '../core/paths.mjs';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { runSetup, findDeployDir, orchestratorAgentPort } from './setup.mjs';
@@ -8,7 +10,8 @@ import { verifyWorkstationHealth, probeWorkstationServices } from './health.mjs'
 import { buildProjectIndex } from './indexer.mjs';
 import { ensureWorkbenchPeerToken, peerTokenState } from './peer-auth.mjs';
 import { startGeneratedAgents } from '../sandbox/agent-boot.mjs';
-import { activateCompiledWorker, prepareCompiledWorker, probeProfileAgent, withCompiledInitLock } from './compiled-worker.mjs';
+import { activateCompiledWorker, loadRecordedCandidate, prepareCompiledWorker, probeProfileAgent,
+    recordedCompiledProfile, withCompiledInitLock } from './compiled-worker.mjs';
 import { updateRegistryRow, writeAgentRegistry, defaultRegistryPath } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
 import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath, SANDBOX_MODES } from './workstation-config.mjs';
@@ -48,10 +51,18 @@ async function isPortInUse(port, host = '127.0.0.1', timeoutMs = 500) {
 
 export async function runWorkbenchInit(args = []) {
     const opts = parseArgs(args);
-    return opts.agentSpecSource && !opts.dryRun ? withCompiledInitLock(() => initializeWorkbench(opts)) : initializeWorkbench(opts);
+    const explicit = opts.agentSpecSource || opts.agentSpecId;
+    const cwd = path.resolve(opts.dir || process.cwd());
+    const maybeApproved = !explicit && opts.local && !opts.skipSetup && !opts.skipAgents;
+    const reopen = maybeApproved && recordedCompiledProfile(cwd);
+    const initialize = async () => {
+        const approved = maybeApproved && await approvedWorkbenchCandidate(cwd);
+        return initializeWorkbench(opts, Boolean(reopen), approved || null);
+    };
+    return (explicit || maybeApproved) && !opts.dryRun ? withCompiledInitLock(initialize) : initialize();
 }
 
-async function initializeWorkbench(opts) {
+async function initializeWorkbench(opts, reopen = false, approved = null) {
     const cwd = path.resolve(opts.dir || process.cwd());
     const configPath = workstationConfigPath();
     const workstationConfig = readWorkstationConfig({ filePath: configPath });
@@ -68,9 +79,25 @@ async function initializeWorkbench(opts) {
         ? null
         : (sandboxSettings.compose_dir ? path.resolve(sandboxSettings.compose_dir) : findDeployDir(cwd));
     const summary = { steps: {}, composeDir, projectDir: cwd };
-    const compiledWorker = opts.agentSpecSource && await prepareCompiledWorker({
-        cwd, source: opts.agentSpecSource, approvedIds: opts.approvedTools, dryRun: opts.dryRun,
-    });
+    const recorded = reopen ? recordedCompiledProfile(cwd) : null;
+    if (reopen && !recorded) throw new Error('Recorded compiled worker was removed before startup');
+    const compiledOrchestrator = recorded?.orchestrator
+        ? await loadRecordedCandidate(recorded.orchestrator, bahulamHome())
+        : opts.orchestratorSpecSource && await prepareCompiledWorker({
+            cwd: bahulamHome(), source: opts.orchestratorSpecSource, approvedIds: [], dryRun: opts.dryRun, orchestrator: true,
+        });
+    if (compiledOrchestrator) summary.steps['compiled-orchestrator'] = { ok: true, agentId: compiledOrchestrator.agentId,
+        definitionHash: compiledOrchestrator.definitionHash, artifact: compiledOrchestrator.artifact };
+    const active = recorded?.worker;
+    if (approved && active && approved.agentId === active.definition_id
+        && approved.definitionHash !== active.definition_hash && approved.definitionVersion <= active.definition_version) {
+        throw new Error('Approved definition does not advance the active worker version.');
+    }
+    const compiledWorker = approved || (recorded ? await loadRecordedCandidate(recorded.worker, cwd)
+        : (opts.agentSpecSource || opts.agentSpecId) && await prepareCompiledWorker({
+            cwd, source: opts.agentSpecSource, approvedIds: opts.approvedTools, dryRun: opts.dryRun,
+            agentId: opts.agentSpecId, approvedSource: opts.approvedSource, workbench: opts.workbenchDir,
+        }));
     if (compiledWorker) {
         summary.steps['compiled-definition'] = { ok: true, agentId: compiledWorker.agentId,
             definitionHash: compiledWorker.definitionHash, artifact: compiledWorker.artifact };
@@ -114,7 +141,7 @@ async function initializeWorkbench(opts) {
     let setupResult = null;
     if (!opts.skipSetup) {
         const r = await runSetup({ cwd, composeDir, dryRun: opts.dryRun, mode: workbenchMode,
-            compiledWorker: Boolean(compiledWorker), requestedOrchestratorPort: opts.orchestratorPort });
+            compiledWorker: Boolean(compiledWorker), compiledOrchestrator: Boolean(compiledOrchestrator), requestedOrchestratorPort: opts.orchestratorPort });
         setupResult = r;
         if (!opts.dryRun) {
             const outcome = ensureWorkbenchPeerToken();
@@ -213,7 +240,9 @@ async function initializeWorkbench(opts) {
     if (!opts.skipAgents && !opts.dryRun) {
         const workerPort = setupResult?.agentPort ?? null;
         if (workerPort == null) throw new Error('Starting A2A agents requires the completed setup step.');
-        const boot = await startGeneratedAgents({
+        const orchestrator = compiledOrchestrator && await activateCompiledWorker({ setup: setupResult,
+            candidate: compiledOrchestrator, approvedIds: [], orchestrator: true });
+        const boot = orchestrator ? { probes: [{ ok: true }], processes: [] } : await startGeneratedAgents({
             workerPort,
             orchestratorPort: setupResult.orchestratorPort,
             ...(compiledWorker ? { skipWorker: true, probe: probeProfileAgent } : {}),
@@ -237,9 +266,10 @@ async function initializeWorkbench(opts) {
             } catch { /* registry status write is best-effort; never fails init */ }
         }
         const worker = compiledWorker && await activateCompiledWorker({ setup: setupResult, candidate: compiledWorker,
-            approvedIds: opts.approvedTools });
+            approvedIds: recorded || approved ? compiledWorker.effectiveTools : opts.approvedTools });
         if (worker) agentsStarted++;
         summary.steps['agent-config'] = { ok: true, configured: true, started: true, processes: spawnedProcesses,
+            ...(orchestrator ? { compiledOrchestrator: orchestrator } : {}),
             ...(worker ? { compiledWorker: worker } : {}) };
     }
     summary.a2aAgentsStarted = agentsStarted === agentsTotal;
@@ -296,7 +326,7 @@ async function initializeWorkbench(opts) {
 }
 
 function parseArgs(args) {
-    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false, local: false, agentSpecSource: null, approvedTools: [], orchestratorPort: null };
+    const opts = { dir: null, composeDir: null, sandboxMode: null, dryRun: false, skipStart: false, skipSetup: false, skipHealth: false, skipIndex: false, force: false, includeTemporal: false, json: false, skipAgents: false, a2aOnly: false, controlPlane: false, local: false, agentSpecSource: null, agentSpecId: null, approvedSource: null, workbenchDir: null, orchestratorSpecSource: null, approvedTools: [], orchestratorPort: null };
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--dir' || a === '--project') opts.dir = args[++i];
@@ -312,10 +342,15 @@ function parseArgs(args) {
         else if (a === '--start-agents') opts.skipAgents = false;
         else if (a === '--control-plane' || a === '--managed') opts.controlPlane = true;
         else if (a === '--local') opts.local = true;
-        else if (a === '--agent-spec-source' || a === '--approve-tool' || a === '--orchestrator-port') {
+        else if (['--agent-spec-source', '--agent-spec-id', '--approve-source', '--workbench-dir',
+            '--orchestrator-spec-source', '--approve-tool', '--orchestrator-port'].includes(a)) {
             const value = args[++i];
             if (!value || value.startsWith('--')) throw new Error(a + ' requires a value.');
             if (a === '--agent-spec-source') opts.agentSpecSource = value;
+            else if (a === '--agent-spec-id') opts.agentSpecId = value;
+            else if (a === '--approve-source') opts.approvedSource = value;
+            else if (a === '--workbench-dir') opts.workbenchDir = value;
+            else if (a === '--orchestrator-spec-source') opts.orchestratorSpecSource = value;
             else if (a === '--approve-tool') opts.approvedTools.push(value);
             else {
                 opts.orchestratorPort = Number(value);
@@ -331,12 +366,16 @@ function parseArgs(args) {
         else throw new Error(`Unknown workbench init flag: ${a}`);
     }
     if (opts.local && opts.controlPlane) throw new Error('Choose either --local or a Managed-mode flag; the modes cannot be combined.');
-    if (opts.agentSpecSource) {
+    if (opts.agentSpecSource && opts.agentSpecId) throw new Error('Select an agent source path or a resolved ID');
+    if ((opts.approvedSource || opts.workbenchDir) && !opts.agentSpecId) {
+        throw new Error('--approve-source and --workbench-dir require --agent-spec-id');
+    }
+    if (opts.agentSpecSource || opts.agentSpecId) {
         if (!opts.local || !opts.a2aOnly || opts.skipSetup || opts.skipAgents || !opts.approvedTools.length) {
             throw new Error('Compiled startup requires --local --a2a-only and explicit --approve-tool values with setup and agents enabled.');
         }
-    } else if (opts.approvedTools.length || opts.orchestratorPort) {
-        throw new Error('--approve-tool and --orchestrator-port require --agent-spec-source.');
+    } else if (opts.approvedTools.length || opts.orchestratorPort || opts.orchestratorSpecSource) {
+        throw new Error('--approve-tool, --orchestrator-port and --orchestrator-spec-source require a compiled repo worker.');
     }
     return opts;
 }

@@ -21,7 +21,7 @@ export class PluginRegistry {
    * @param {string[]} [options.active] - Alias for enabled
    * @param {string} [options.pluginDir] - Legacy single plugin dir (mapped to pluginDirs[0])
    */
-  constructor({ pluginDirs, disabled = [], enabled = null, active = null, pluginDir } = {}) {
+  constructor({ pluginDirs, disabled = [], enabled = null, active = null, pluginDir, strictDiscovery = false } = {}) {
     this.pluginDirs = pluginDirs || (pluginDir ? [pluginDir] : defaultPluginDirs());
     this.disabled = new Set(
       (Array.isArray(disabled) ? disabled : [])
@@ -34,6 +34,7 @@ export class PluginRegistry {
         .map(s => String(s).trim().toLowerCase())
         .filter(Boolean),
     );
+    this.strictDiscovery = strictDiscovery;
     this.plugins = new Map(); // name → manifest
     this.errors = [];         // { name, message }
   }
@@ -53,6 +54,7 @@ export class PluginRegistry {
     try {
       if (!fs.existsSync(dir)) return;
       const entries = fs.readdirSync(dir, { withFileTypes: true });
+      if (this.strictDiscovery) entries.sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)));
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         const pluginDir = path.join(dir, entry.name);
@@ -76,6 +78,7 @@ export class PluginRegistry {
         this.register(manifest);
       }
     } catch (err) {
+      if (this.strictDiscovery) throw err;
       if (process.env.DEBUG) {
         console.error(`Plugin registry scan error in ${dir}: ${err.message}`);
       }
@@ -111,6 +114,7 @@ export class PluginRegistry {
 
     // Duplicates are skipped — the first manifest scanned wins.
     if (this.plugins.has(lowerName)) {
+      if (this.strictDiscovery) throw new Error('Duplicate installed plugin ' + name + ': ' + this.plugins.get(lowerName)._dir + ' and ' + manifest._dir);
       return false; // silently skip duplicates
     }
 

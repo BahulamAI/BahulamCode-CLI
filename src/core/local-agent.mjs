@@ -348,6 +348,7 @@ export class LocalAgent {
         // to the model.
         extraToolSchemas = [],
         toolAllowlist = null,
+        exactToolAllowlist = false,
         summarizerModel = null,
         onModelUsage = null,
         directMaxOutputTokens = null,
@@ -372,7 +373,7 @@ export class LocalAgent {
         this.stagnationDetection = stagnationDetection;
         this.stagnationThreshold = stagnationThreshold;
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
-        this.toolAllowlist = (toolAllowlist instanceof Set && toolAllowlist.size) ? toolAllowlist : null;
+        this.toolAllowlist = (toolAllowlist instanceof Set && (exactToolAllowlist || toolAllowlist.size)) ? toolAllowlist : null;
         this.onModelUsage = onModelUsage;
         this.directMaxOutputTokens = directMaxOutputTokens;
         this.summarizerModel = summarizerModel
