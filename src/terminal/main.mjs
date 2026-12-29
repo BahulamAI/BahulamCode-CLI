@@ -300,8 +300,18 @@ async function main() {
       let dispatchRef;
       const { readWorkstationConfig } = await import('../factory/workstation-config.mjs');
       if (readWorkstationConfig().control_plane?.enabled === true) {
-        const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
-        dispatchRef = await createManagedDispatch({ agentId: target, instruction: task, workerId: delegateTo, operation });
+        const { createManagedDispatch, getWorkbenchInventory } = await import('../a2a/control-plane-client.mjs');
+        // AC-13: MANAGED mode lets the Control Plane issue the run AND the task/
+        // attempt/dispatch beneath it. Nothing here is minted client-side.
+        const inventory = await getWorkbenchInventory();
+        const identity = await createManagedDispatch({
+          agentId: target,
+          instruction: task,
+          workerId: delegateTo,
+          operation,
+          workbenchId: inventory?.workbench_id,
+        });
+        dispatchRef = identity.dispatchRef;
       }
       const controller = new AbortController();
       const interrupt = () => controller.abort();
