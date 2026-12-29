@@ -1,0 +1,20 @@
+apiVersion: bahulam.local-a2a-workspace/v1
+kind: Workspace
+plugin: postgres-supabase-migration
+agents:
+  - id: plugin.postgres-supabase-migration.table-migrator
+    source: agents/table-migrator.yaml
+    port: 8861
+    approveTools:
+      - plugin.postgres-supabase-migration.prepare_table
+      - plugin.postgres-supabase-migration.restore_table
+  - id: plugin.postgres-supabase-migration.migration-verifier
+    source: agents/migration-verifier.yaml
+    port: 8863
+    approveTools:
+      - plugin.postgres-supabase-migration.verify_run
+  - id: plugin.postgres-supabase-migration.doc-writer
+    source: agents/doc-writer.yaml
+    port: 8862
+    approveTools:
+      - plugin.postgres-supabase-migration.write_summary

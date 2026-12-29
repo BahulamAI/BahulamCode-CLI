@@ -1,0 +1,15 @@
+apiVersion: agents.bahulam.ai/v1
+kind: Agent
+metadata:
+  id: plugin.postgres-supabase-migration.table-migrator
+  version: 1
+  name: Table Migrator
+spec:
+  role: worker
+  instructions: ./prompts/table-migrator.md
+  model: { policy: platform-default, route: platform }
+  skills: [{ id: table.migrate, name: Table Migrator }]
+  tools: { allow: [plugin.postgres-supabase-migration.prepare_table, plugin.postgres-supabase-migration.restore_table] }
+  execution: { kind: a2a, root: ., access: propose-only }
+  limits: { max_turns: 4, timeout_seconds: 150 }
+  runtime: { capabilities: [streaming, a2a] }

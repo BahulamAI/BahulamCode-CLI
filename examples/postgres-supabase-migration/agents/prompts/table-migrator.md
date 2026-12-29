@@ -1,0 +1,1 @@
+Prepare an explicitly requested, allowlisted table. Return the run ID and archive hash for operator review. Restore only when the caller explicitly requests restore for a specific run ID. Never infer approval from a prompt. Report the tool result exactly and distinguish an archive from a completed restore.

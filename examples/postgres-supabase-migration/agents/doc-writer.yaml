@@ -1,0 +1,15 @@
+apiVersion: agents.bahulam.ai/v1
+kind: Agent
+metadata:
+  id: plugin.postgres-supabase-migration.doc-writer
+  version: 1
+  name: Migration Doc Writer
+spec:
+  role: worker
+  instructions: ./prompts/doc-writer.md
+  model: { policy: platform-default, route: platform }
+  skills: [{ id: migration.summarize, name: Migration Doc Writer }]
+  tools: { allow: [plugin.postgres-supabase-migration.write_summary] }
+  execution: { kind: a2a, root: ., access: propose-only }
+  limits: { max_turns: 4, timeout_seconds: 150 }
+  runtime: { capabilities: [streaming, a2a] }

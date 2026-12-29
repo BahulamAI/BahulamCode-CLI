@@ -1,0 +1,15 @@
+apiVersion: agents.bahulam.ai/v1
+kind: Agent
+metadata:
+  id: plugin.postgres-supabase-migration.migration-verifier
+  version: 1
+  name: Migration Verifier
+spec:
+  role: worker
+  instructions: ./prompts/migration-verifier.md
+  model: { policy: platform-default, route: platform }
+  skills: [{ id: migration.verify, name: Verify Migration }]
+  tools: { allow: [plugin.postgres-supabase-migration.verify_run] }
+  execution: { kind: a2a, root: ., access: read-only }
+  limits: { max_turns: 4, timeout_seconds: 150 }
+  runtime: { capabilities: [streaming, a2a] }

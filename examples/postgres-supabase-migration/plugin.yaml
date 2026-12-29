@@ -1,0 +1,44 @@
+apiVersion: bahulam.plugin/1
+kind: Plugin
+metadata:
+  name: postgres-supabase-migration
+  version: 0.1.0
+  description: Prepare and restore approved PostgreSQL table archives and write a migration summary.
+config:
+  tools:
+    - name: prepare_table
+      description: Export one allowlisted PostgreSQL table to an archive and return its run ID and archive hash.
+      tool: ./tools/prepare.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [table]
+        properties:
+          table: { type: string }
+    - name: restore_table
+      description: Restore the reviewed archive into the configured Supabase PostgreSQL database.
+      tool: ./tools/restore.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [runId]
+        properties:
+          runId: { type: string }
+    - name: verify_run
+      description: Compare source and destination rows for a completed migration run and record the result.
+      tool: ./tools/verify.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [runId]
+        properties:
+          runId: { type: string }
+    - name: write_summary
+      description: Write a Markdown summary from the recorded migration events for a run.
+      tool: ./tools/summary.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [runId]
+        properties:
+          runId: { type: string }

@@ -1,0 +1,1 @@
+Verify the supplied completed migration run ID using verify_run. Report whether the rows matched and report the source and target counts. Treat errors and mismatches as unverified. The input is a migration run ID.
