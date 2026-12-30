@@ -42,31 +42,51 @@ async function runAll() {
   if (failures > 0) process.exitCode = 1;
 }
 
+// Deny a bare specifier at resolution time so the child process genuinely cannot
+// resolve `nats`. `NODE_PATH=/nonexistent-node-modules` no longer simulates
+// absence once `nats` is installed in the workspace, because ESM resolves bare
+// specifiers relative to the importing module's own location rather than to
+// NODE_PATH or the child's cwd. Denying the specifier keeps the original intent:
+// prove the wiring fails closed with a typed code when the client is missing.
+const DENY_NATS_HOOK =
+  'data:text/javascript,' +
+  encodeURIComponent(
+    'import{register}from"node:module";register("data:text/javascript,"+' +
+      'encodeURIComponent(`export async function resolve(s,c,n){' +
+      'if(s==="nats"||s.startsWith("nats/")){' +
+      'const e=new Error("Cannot find package "+s);' +
+      'e.code="ERR_MODULE_NOT_FOUND";throw e}return n(s,c)}`));',
+  );
+
 // ---------------------------------------------------------------------------
 // AC-19 — module is not loaded at import time
 // ---------------------------------------------------------------------------
 test('importing the transport succeeds even when nats is unresolvable', async () => {
-  // Strongest available proof in ESM: run a child with `nats` genuinely unresolvable
-  // (empty NODE_PATH, cwd outside any node_modules) and import the transport. If the
-  // module had a top-level `import 'nats'`, this child would fail. It must not.
+  // Strongest available proof in ESM: run a child with `nats` genuinely
+  // unresolvable (denied at resolution) and import the transport. If the module
+  // had a top-level `import 'nats'`, this child would fail. It must not.
   const script = `
     import(${JSON.stringify(MODULE)}).then(
       (m) => { console.log(JSON.stringify({ ok: true, exported: Object.keys(m).length })); },
       (e) => { console.log(JSON.stringify({ ok: false, code: e.code, msg: e.message })); }
     );
   `;
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
-    cwd: '/tmp',
-    env: { ...process.env, NODE_PATH: '/nonexistent-node-modules' },
-  });
+  const out = execFileSync(
+    process.execPath,
+    ['--import', DENY_NATS_HOOK, '--input-type=module', '-e', script],
+    {
+      encoding: 'utf8',
+      cwd: '/tmp',
+      env: { ...process.env, NODE_PATH: '/nonexistent-node-modules' },
+    },
+  );
   const parsed = JSON.parse(out.trim().split('\n').pop());
   assert.equal(parsed.ok, true, `import must succeed without nats: ${parsed.msg ?? ''}`);
   assert.ok(parsed.exported > 0, 'module should export its surface');
 });
 
 test('loadNats() fails with a typed nats_unavailable error when unresolvable', async () => {
-  // Point resolution at an empty dir so `nats` is genuinely unresolvable for this child.
+  // Deny careful resolution so `nats` is genuinely unresolvable for this child.
   const script = `
     import { loadNats } from ${JSON.stringify(MODULE)};
     loadNats().then(
@@ -76,7 +96,7 @@ test('loadNats() fails with a typed nats_unavailable error when unresolvable', a
   `;
   const out = execFileSync(
     process.execPath,
-    ['--input-type=module', '-e', script],
+    ['--import', DENY_NATS_HOOK, '--input-type=module', '-e', script],
     {
       encoding: 'utf8',
       env: { ...process.env, NODE_PATH: '/nonexistent-node-modules' },
@@ -172,7 +192,7 @@ test('resolveTransport rejects an unknown mode or transport', async () => {
 });
 
 test('managed+nats fails with typed nats_unavailable when the module is absent', async () => {
-  // Same broken-resolution harness used for AC-19: proves the wiring does not paper
+  // Same deny-resolution harness used for AC-19: proves the wiring does not paper
   // over a missing broker client.
   const script = `
     import { resolveTransport } from ${JSON.stringify(pathToFileURL(path.join(here, 'transport-select.mjs')).href)};
@@ -181,11 +201,15 @@ test('managed+nats fails with typed nats_unavailable when the module is absent',
       (e) => console.log(JSON.stringify({ code: e.code }))
     );
   `;
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-    encoding: 'utf8',
-    cwd: '/tmp',
-    env: { ...process.env, NODE_PATH: '/nonexistent-node-modules' },
-  });
+  const out = execFileSync(
+    process.execPath,
+    ['--import', DENY_NATS_HOOK, '--input-type=module', '-e', script],
+    {
+      encoding: 'utf8',
+      cwd: '/tmp',
+      env: { ...process.env, NODE_PATH: '/nonexistent-node-modules' },
+    },
+  );
   const parsed = JSON.parse(out.trim().split('\n').pop());
   assert.equal(parsed.code, 'nats_unavailable');
 });

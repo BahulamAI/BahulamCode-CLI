@@ -33,6 +33,26 @@ function controlPlaneUrl() {
     return url.toString().replace(/\/+$/, '');
 }
 
+/**
+ * Typed Control Plane failure. `status` is carried so a caller can tell
+ * "this route does not exist yet" (405/404 — a missing capability, exit 12)
+ * from "the server refused this request" (a real policy failure).
+ */
+export class ControlPlaneHttpError extends Error {
+    constructor(status, path) {
+        super(`Control Plane ${path} returned HTTP ${status}.`);
+        this.name = 'ControlPlaneHttpError';
+        this.status = status;
+        this.path = path;
+        // A result route that does not exist is a *missing dependency*, not a
+        // transient error: the consumer must fail closed (exit 12) rather than
+        // retry forever against a server that will never accept the result.
+        this.capability_absent = status === 404 || status === 405 || status === 501;
+        this.code = this.capability_absent ? 'control_plane_capability_absent' : `http_${status}`;
+        this.permanent = this.capability_absent;
+    }
+}
+
 async function request(method, path, body) {
     const { token } = new BahulamAuth().loadCredentials();
     if (!token) throw new Error('Managed Workbench requires a Bahulam login. Run `bahulam login`, or initialize with `bahulam workbench init --local` to use Local mode.');
@@ -46,7 +66,7 @@ async function request(method, path, body) {
     } catch (error) {
         throw new Error(`Cannot reach the Workbench Control Plane at ${baseUrl}. Start it or run \`bahulam workbench init --local\` to use Local mode. ${error.message}`);
     }
-    if (!response.ok) throw new Error(`Control Plane ${path} returned HTTP ${response.status}.`);
+    if (!response.ok) throw new ControlPlaneHttpError(response.status, path);
     return response.json();
 }
 
@@ -157,6 +177,19 @@ export function createControlPlaneHttpAdapter() {
             });
             return { recorded: result.recorded };
         },
+
+        /**
+         * Managed durable-consumer ports (B4). Wired onto the adapter so
+         * `lab/start.mjs` receives one object and never imports the HTTP layer
+         * itself — the composition boundary stays the only place that knows both.
+         */
+        async claimDispatchScoped(request) {
+            return claimDispatchScoped(request);
+        },
+
+        async submitFencedResult(request) {
+            return submitFencedResult(request);
+        },
     };
 }
 
@@ -171,6 +204,96 @@ export async function createDispatch({ runId, taskId, attemptId, agentId, instru
         worker_id: workerId ?? null,
         operation: operation ?? null,
     });
+}
+
+/**
+ * AC-13 (CLI half): claim a dispatch for the DURABLE consumer with a SCOPED receipt.
+ *
+ * Wave 1 finding F-4: the old path did an HTTP claim and then validated the answer
+ * client-side without ever requiring a fence, so a check-then-act race could hand two
+ * processes the same attempt. This function refuses to return anything an executor may
+ * act on unless the receipt carries `fence >= 1` **and** the process instance it asked
+ * for. The validation lives in `lab/contract.mjs` (`scopedReceipt`) so the transport and
+ * the fixture runner cannot disagree about what a valid receipt is.
+ *
+ * The server route is unchanged (`POST /v1/agent-runtime/dispatches/{ref}/claim`); S1
+ * adds `fence` to `DispatchClaimResult`.
+ */
+export async function claimDispatchScoped({ dispatch, tenantKey, processInstanceId, instruction, workerId, operation }) {
+    const { scopedReceipt, CLAIM_PATH, sha256Hex } = await import('./lab/contract.mjs');
+    if (!dispatch || typeof dispatch !== 'object') throw new Error('Scoped claim requires the broker dispatch identity.');
+    const dispatchRef = dispatch.dispatch_ref ?? dispatch.dispatch_id;
+    const agentId = dispatch.agent_id ?? workerId;
+    if (typeof agentId !== 'string' || !agentId) throw new Error('Scoped claim requires the dispatching agent ID.');
+    const response = await post(CLAIM_PATH(dispatchRef), {
+        agent_id: agentId,
+        process_instance_id: processInstanceId,
+        role: dispatch.role ?? 'worker',
+        agent_card_url: dispatch.agent_card_url ?? 'http://127.0.0.1/a2a',
+        dispatch_ref: dispatchRef,
+        a2a_task_id: dispatch.a2a_task_id ?? `dispatch:${dispatch.dispatch_id}`,
+        instruction_digest: sha256Hex(instruction ?? ''),
+        worker_id: workerId ?? null,
+        operation: operation ?? null,
+        // The scope the caller is claiming under. A server that fences atomically
+        // compares this with the dispatch row and returns the resulting fence.
+        tenant_id: tenantKey,
+    });
+    const receipt = scopedReceipt(response, {
+        tenant_id: tenantKey,
+        dispatch_id: dispatch.dispatch_id,
+        attempt_id: response?.attempt_id ?? dispatch.attempt_id,
+        process_instance_id: processInstanceId,
+    });
+    return {
+        authorized: true,
+        fence: receipt.binding.fence,
+        process_instance_id: receipt.binding.process_instance_id,
+        run_id: response.run_id,
+        task_id: response.task_id,
+        attempt_id: response.attempt_id,
+        dispatch_id: dispatch.dispatch_id,
+    };
+}
+
+/**
+ * Submit a FENCED RESULT — the contract Wave 1 proved missing (F-3).
+ *
+ * Request shape this client sends (S1 must match it exactly):
+ *
+ *   POST /v1/agent-runtime/results
+ *   {
+ *     message_id, tenant_id, run_id, task_id, attempt_id, dispatch_id,
+ *     process_instance_id, fence, terminal, payload_digest, artifact_ref
+ *   }
+ *
+ * Response shape that counts as durable confirmation:
+ *
+ *   { recorded: true, dispatch_id, fence, result_id?, duplicate? }
+ *
+ * Any non-2xx does NOT return `recorded`. A 404/405 means the capability does not
+ * exist yet; that is surfaced as a typed missing-capability error so the consumer
+ * fails closed (exit 12) instead of acking a result nobody stored.
+ */
+export async function submitFencedResult(request) {
+    const { RESULT_PATH, resultConfirmation } = await import('./lab/contract.mjs');
+    if (!request || typeof request !== 'object') throw new Error('Fenced result submission requires a request body.');
+    let response;
+    try {
+        response = await post(RESULT_PATH, request);
+    } catch (error) {
+        if (error instanceof ControlPlaneHttpError && error.capability_absent) {
+            const typed = new Error(
+                'This Control Plane has no fenced-result route. Managed durable execution requires one; refusing to acknowledge an unrecorded result.',
+            );
+            typed.code = 'result_contract_absent';
+            typed.permanent = true;
+            typed.status = error.status;
+            throw typed;
+        }
+        throw error;
+    }
+    return resultConfirmation(response, { dispatch_id: request.dispatch_id, fence: request.fence });
 }
 
 /**

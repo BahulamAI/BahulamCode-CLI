@@ -1,3 +1,4 @@
+import { measureSelection } from './lab/telemetry.mjs';
 /**
  * Managed transport selection — the production wiring for the JetStream inbox (F-08).
  *
@@ -38,6 +39,7 @@ export async function resolveTransport(context) {
   const { mode, transport } = context;
 
   if (mode === 'local') {
+    measureSelection('local');
     // Local mode is broker-free by contract (AC-01/AC-19).
     return null;
   }
@@ -49,6 +51,7 @@ export async function resolveTransport(context) {
   }
 
   if (transport === 'http') {
+    measureSelection('http');
     // HTTP A2A path: no broker. Returns null so callers skip the inbox entirely.
     return null;
   }
@@ -61,6 +64,7 @@ export async function resolveTransport(context) {
 
   // Lazy: this is the only place `nats-transport` is imported, so `--local` and the
   // http path never pay its cost. The adapter itself lazily imports `nats`.
+  measureSelection('nats');
   const adapter = await import('./nats-transport.mjs');
   // Touch the lazy loader so a missing module fails HERE, with a typed error, rather
   // than deeper in the delivery path.
