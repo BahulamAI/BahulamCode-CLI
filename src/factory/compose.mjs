@@ -399,3 +399,85 @@ function validateOpenSandboxService(service, hostPort = DEFAULT_OPENSANDBOX_HOST
     });
     if (!configMount) throw new Error('Compose service opensandbox must mount server.toml read-only.');
 }
+
+// ── Managed broker availability (C4) ─────────────────────────────────────────
+//
+// Wave 1 gap: nothing connected the rendered deployment to the Managed consumer.
+// `workbench init --managed` could succeed against a Compose file that provides no
+// broker at all, and the consumer would then fail at connect time with a raw
+// connection error instead of an actionable "this deployment has no NATS".
+//
+// This mirrors the AC-15 Temporal precedent exactly: a PURE inspection function
+// decides availability BEFORE anything is started, so a Managed consumer can be
+// classified as needing a broker only when the deployment actually provides one.
+// There is deliberately no `startNats` here — the lab owns broker lifecycle (S3's
+// lane); this function only *reports* what the deployment declares.
+
+/** The service name the durable bus is expected to use in a lab/workstation Compose file. */
+export const NATS_SERVICE = 'nats';
+
+/** The role the Managed consumer needs; kept as data so a suite can assert it. */
+export const NATS_ROLES = ['broker'];
+
+/**
+ * Inspect a Compose document for a broker the Managed durable consumer can use.
+ *
+ * Availability requires ALL of:
+ *   * a service named ``nats`` exists;
+ *   * it is not published to a host port (a lab broker is internal-only, and a
+ *     published broker is a policy problem, not merely a port choice);
+ *   * it is attached to a network, since a broker on no network is unreachable.
+ *
+ * Pure and side-effect free: no file is read, no process spawned, no Docker.
+ *
+ * @param {object} doc parsed Compose document
+ * @returns {{available: boolean, present: boolean, published: string[],
+ *            networks: string[], missing: string[]}}
+ */
+export function inspectBrokerSupport(doc) {
+    const services = (doc && doc.services) || {};
+    const service = services[NATS_SERVICE];
+    if (!service) {
+        return { available: false, present: false, published: [], networks: [], missing: [NATS_SERVICE] };
+    }
+    const ports = (service.ports || []).map(port => (
+        typeof port === 'string' ? port : `${port.host_ip || ''}:${port.published || ''}:${port.target || ''}`
+    ));
+    const networks = Array.isArray(service.networks)
+        ? service.networks.map(String)
+        : Object.keys(service.networks || {});
+    const missing = [];
+    if (networks.length === 0) missing.push('network');
+    const available = ports.length === 0 && missing.length === 0;
+    return { available, present: true, published: ports, networks: networks.sort(), missing };
+}
+
+/**
+ * Decide whether a Managed consumer can use this deployment's broker.
+ *
+ * Returns a typed disposition rather than a boolean, so the caller can report WHY
+ * it will not attempt a durable pull. The refusal for a missing broker is a
+ * CONFIGURATION failure (exit 12), never a silent degrade to local execution.
+ *
+ * @param {object} doc parsed Compose document
+ * @param {{mode?: 'local'|'managed', transport?: 'nats'|'http'}} context
+ */
+export function brokerDisposition(doc, { mode = 'managed', transport = 'nats' } = {}) {
+    if (mode === 'local') {
+        return { needsBroker: false, available: false, reason: 'local_mode_no_broker', exitCode: 0 };
+    }
+    if (transport === 'http') {
+        return { needsBroker: false, available: false, reason: 'http_transport_no_broker', exitCode: 0 };
+    }
+    const support = inspectBrokerSupport(doc);
+    if (!support.available) {
+        return {
+            needsBroker: true,
+            available: false,
+            reason: support.present ? 'broker_misconfigured' : 'broker_absent',
+            exitCode: 12,
+            detail: support,
+        };
+    }
+    return { needsBroker: true, available: true, reason: 'broker_available', exitCode: 0, detail: support };
+}
