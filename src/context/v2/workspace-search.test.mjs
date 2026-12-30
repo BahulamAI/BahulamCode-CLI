@@ -16,9 +16,11 @@ import { projectDir } from '../../core/paths.mjs';
  * reporting a failure. The Code path does not need SQLite and still runs.
  */
 const sqliteSkip = (() => {
+    // process.getBuiltinModule returns a falsy value for an unknown or compiled-out
+    // builtin (it does not throw), so both shapes must count as unavailable.
     try {
-        process.getBuiltinModule('node:sqlite');
-        return false;
+        return process.getBuiltinModule('node:sqlite') ? false
+            : 'requires Node >=22.21 with built-in node:sqlite';
     } catch {
         return 'requires Node >=22.21 with built-in node:sqlite';
     }

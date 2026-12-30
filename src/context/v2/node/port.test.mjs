@@ -19,9 +19,11 @@ const python = process.env.BAHULAM_V2_REFERENCE_PYTHON;
 const cliPath = fileURLToPath(new URL('../../../terminal/main.mjs', import.meta.url));
 /** Node's built-in node:sqlite only exists from Node 22.21 (V2 Text needs it). */
 const sqliteSkip = (() => {
+    // process.getBuiltinModule returns a falsy value for an unknown or compiled-out
+    // builtin (it does not throw), so both shapes must count as unavailable.
     try {
-        process.getBuiltinModule('node:sqlite');
-        return false;
+        return process.getBuiltinModule('node:sqlite') ? false
+            : 'requires Node >=22.21 with built-in node:sqlite';
     } catch {
         return 'requires Node >=22.21 with built-in node:sqlite';
     }
