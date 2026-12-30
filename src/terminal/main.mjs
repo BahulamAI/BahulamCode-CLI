@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
  * Bahulam Code CLI — terminal entry point with optional Ink run/replay views.
+ * The experimental tui-cache.mjs model is offline only. Production rebuild
+ * counts and per-session Cargo output isolation remain unverified.
  */
 
 import * as fs from 'node:fs';
@@ -169,6 +171,201 @@ function detectInstallFirstRun() {
   } catch { return false; }
 }
 
+/**
+ * Managed durable consumer — the SINGLE production call site of
+ * `resolveTransport` (Wave 1 finding F-1: it had zero).
+ *
+ * Why this seam and not the three bin aliases, the TUI, resume or the daemon?
+ * All of those are entry surfaces, not consumption surfaces: `bahulam`,
+ * `bahulam-code` and `bahulamd` all point at *this file* (`package.json` bin),
+ * the TUI and resume route through it, and the daemon spawns it. A call placed
+ * in any one alias would be reachable from that alias only and would have to be
+ * duplicated for the others — which is precisely the "route every path through
+ * one selection boundary" defect. Placing it in the one consumer verb that owns
+ * "pull durable dispatch" means: one call site, every alias reaches it, and the
+ * Local/HTTP paths return before the broker library is imported.
+ *
+ * Exit codes follow the frozen lab contract (`contract.py`):
+ *   0  consumed (or short-circuited: Local and managed+HTTP have no broker)
+ *  12  missing configuration/dependency — including `nats_unavailable`, which
+ *      must NEVER silently degrade to direct execution
+ *  10  policy refusal (a claim receipt without a fence, or a scope conflict)
+ */
+async function runManagedInboxConsumer(argv) {
+  const opts = {
+    mode: null, transport: null, tenant: null, workbench: null, max: 1, json: false, servers: null,
+    tlsCa: null, tlsCert: null, tlsKey: null,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--local' || arg === '--managed') opts.mode = arg === '--local' ? 'local' : 'managed';
+    else if (arg === '--transport') opts.transport = argv[++i];
+    else if (arg === '--tenant') opts.tenant = argv[++i];
+    else if (arg === '--workbench') opts.workbench = argv[++i];
+    else if (arg === '--max') opts.max = Number.parseInt(argv[++i], 10);
+    else if (arg === '--servers') opts.servers = argv[++i];
+    else if (arg === '--tls-ca') opts.tlsCa = argv[++i];
+    else if (arg === '--tls-cert') opts.tlsCert = argv[++i];
+    else if (arg === '--tls-key') opts.tlsKey = argv[++i];
+    else if (arg === '--json') opts.json = true;
+    else if (arg === '--help' || arg === '-h') {
+      process.stdout.write('Usage: bahulam workbench consume [--local|--managed] [--transport nats|http] [--tenant T] [--workbench W] [--max N] [--servers URL] [--tls-ca PATH] [--tls-cert PATH] [--tls-key PATH] [--json]\n');
+      return 0;
+    }
+  }
+
+  const emit = (payload) => {
+    if (opts.json) process.stdout.write(`${JSON.stringify(payload)}\n`);
+    else process.stdout.write(`${payload.reason ? `${payload.reason}: ` : ''}${payload.detail ?? ''}\n`);
+  };
+
+  const refuse = (reason, detail, code) => {
+    emit({ ok: false, reason, detail, exit_code: code });
+    return code;
+  };
+
+  let workstation = {};
+  try {
+    const { readWorkstationConfig } = await import('../factory/workstation-config.mjs');
+    workstation = readWorkstationConfig();
+  } catch {
+    workstation = {};
+  }
+  const controlPlaneEnabled = workstation.control_plane?.enabled !== false;
+  const mode = opts.mode ?? (controlPlaneEnabled ? 'managed' : 'local');
+  const transport = opts.transport
+    ?? (mode === 'local' ? 'nats' : (opts.servers || process.env.BAHULAM_NATS_URL ? 'nats' : 'http'));
+
+  if (mode === 'managed' && transport === 'nats' && !opts.tenant) {
+    return refuse('LAB_CONFIG_MISSING', '--tenant is required for a durable NATS consumer', 12);
+  }
+
+  // ---- the single selection boundary (F-1) ------------------------------
+  const { resolveTransport, isFallbackEligible } = await import('../a2a/transport-select.mjs');
+  let adapter;
+  try {
+    adapter = await resolveTransport({ mode, transport });
+  } catch (error) {
+    if (error?.code === 'nats_unavailable') {
+      // FAIL VISIBLY (F-5): a missing Managed NATS module is a missing
+      // dependency, never permission to run the work locally instead.
+      return refuse(
+        'LAB_CONSUMER_INCOMPLETE',
+        'Managed NATS transport is unavailable: the nats client module is not installed. Refusing to degrade.',
+        12,
+      );
+    }
+    if (isFallbackEligible(error)) {
+      return refuse('LAB_CONSUMER_INCOMPLETE', `ambiguous transport: ${error.message}`, 13);
+    }
+    return refuse('LAB_CONSUMER_INCOMPLETE', error?.message ?? 'transport selection failed', 12);
+  }
+
+  if (adapter === null) {
+    // Local and HTTP-only: no broker library was loaded on this path.
+    emit({
+      ok: true,
+      mode,
+      transport,
+      broker: null,
+      detail: mode === 'local'
+        ? 'Local mode: no broker is used.'
+        : 'Managed HTTP transport: no broker is used.',
+    });
+    return 0;
+  }
+
+  // ---- managed + nats: durable consume ---------------------------------
+  let controlPlane;
+  try {
+    const client = await import('../a2a/control-plane-client.mjs');
+    controlPlane = client.createControlPlaneHttpAdapter();
+    const inventory = await client.getWorkbenchInventory();
+    opts.workbench = opts.workbench
+      ?? inventory?.workbench_id
+      ?? inventory?.id
+      ?? null;
+  } catch (error) {
+    return refuse('LAB_CONFIG_MISSING', `Control Plane unavailable: ${error.message}`, 12);
+  }
+  if (!opts.workbench) return refuse('LAB_CONFIG_MISSING', 'no Workbench scope available for the consumer', 12);
+
+  const tlsCa = opts.tlsCa ?? process.env.BAHULAM_NATS_CA ?? null;
+  const tlsCert = opts.tlsCert ?? process.env.BAHULAM_NATS_CERT ?? null;
+  const tlsKey = opts.tlsKey ?? process.env.BAHULAM_NATS_KEY ?? null;
+  const tls = (tlsCa || tlsCert || tlsKey)
+    ? { ...(tlsCa ? { caFile: tlsCa } : {}), ...(tlsCert ? { certFile: tlsCert } : {}), ...(tlsKey ? { keyFile: tlsKey } : {}) }
+    : undefined;
+
+  const { startManagedConsumerSession } = await import('../a2a/lab/start.mjs');
+  let session;
+  try {
+    session = await startManagedConsumerSession({
+      adapter,
+      controlPlane,
+      tenantKey: opts.tenant,
+      workbenchKey: opts.workbench,
+      servers: opts.servers ?? process.env.BAHULAM_NATS_URL ?? 'nats://127.0.0.1:30302',
+      tls,
+      onEvent: (event) => { if (opts.json) process.stderr.write(`${JSON.stringify(event)}\n`); },
+    });
+  } catch (error) {
+    if (error?.code === 'nats_unavailable') {
+      return refuse('LAB_CONSUMER_INCOMPLETE', 'nats client module is not installed', 12);
+    }
+    if (error?.code === 'duplicate_subscription') {
+      return refuse('LAB_CONSUMER_INCOMPLETE', error.message, 10);
+    }
+    return refuse('LAB_CONSUMER_INCOMPLETE', error?.message ?? 'managed consumer failed to start', 12);
+  }
+
+  try {
+    const results = await session.run({ max: opts.max });
+    const acked = results.filter((entry) => entry.acked).length;
+    // A delivery that could not be completed for a CONFIGURATION reason — the server
+    // has no fenced-result route yet, or the claim receipt carried no fence — is exit
+    // 12 (missing configuration or dependency), not a readiness timeout. Anything else
+    // that failed to ack is exit 13. Either way: zero acks for the failed delivery.
+    const CONFIG_REASONS = new Set([
+      'result_contract_absent',
+      'claim_unfenced',
+      'claim_identity_mismatch',
+      'claim_process_mismatch',
+      'claim_denied',
+    ]);
+    const configFailure = results.some((entry) => CONFIG_REASONS.has(entry.reason));
+    emit({
+      ok: acked === results.length,
+      mode,
+      transport,
+      durable: session.durableName,
+      session: session.identity.sessionId,
+      consumed: results.length,
+      acked,
+      results,
+      detail: `consume: ${acked}/${results.length} acked`,
+    });
+    if (acked === results.length) return 0;
+    if (configFailure) {
+      const failed = results.find((entry) => CONFIG_REASONS.has(entry.reason));
+      return refuse('LAB_CONSUMER_INCOMPLETE', `delivery refused: ${failed.reason}`, 12);
+    }
+    return 13;
+  } catch (error) {
+    if (error?.code === 'duplicate_subscription') {
+      return refuse('LAB_CONSUMER_INCOMPLETE', error.message, 10);
+    }
+    if (error?.code === 'result_contract_absent') {
+      // The Control Plane has no fenced-result route: fail closed at 12 so a Managed
+      // run can never report success having acked nothing it could not record.
+      return refuse('LAB_CONSUMER_INCOMPLETE', error.message, 12);
+    }
+    return refuse('LAB_CONSUMER_INCOMPLETE', error?.message ?? 'durable consume failed', 12);
+  } finally {
+    await session.close();
+  }
+}
+
 async function main() {
   if (subcommand === 'completion') {
     try { process.stdout.write(generateShellCompletion(subcommandArgs[0])); }
@@ -326,6 +523,13 @@ async function main() {
       }
       return;
     }
+    if (subcommandArgs[0] === 'consume' || subcommandArgs[0] === 'inbox') {
+      // Managed durable consumer. This verb is the SINGLE production path that
+      // reaches the transport selector; see `startManagedInboxConsumer`.
+      const code = await runManagedInboxConsumer(subcommandArgs.slice(1));
+      if (typeof code === 'number') process.exitCode = code;
+      return;
+    }
     if (subcommandArgs[0] === 'repo') {
       const { workbenchRepoVerb } = await import('../orchestration/loop/index.mjs');
       try {
@@ -360,7 +564,7 @@ async function main() {
       return;
     }
     if (subcommandArgs[0] !== 'init') {
-      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--local|--managed|--control-plane] [--dry-run]\n       bahulam workbench sync\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status [--control-plane] [--json]\n');
+      process.stderr.write('Usage: bahulam workbench init [--dir <repo>] [--compose-dir <deployment>] [--sandbox-mode auto|existing|compose|disabled] [--a2a-only] [--skip-agents] [--local|--managed|--control-plane] [--dry-run]\n       bahulam workbench sync\n       bahulam workbench discover\n       bahulam workbench send <agent-id> <instruction>\n       bahulam workbench delegate <worker-id> <instruction>\n       bahulam workbench exec <worker-id> <command>\n       bahulam workbench consume [--local|--managed] [--transport nats|http] [--tenant T] [--max N]\n       bahulam workbench repo add|list|update|remove [args]\n       bahulam workbench status [--control-plane] [--json]\n');
       process.exitCode = 2;
       return;
     }
