@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { approvePluginInstall, proposePluginInstall } from '../src/plugins/installation-approvals.mjs';
+import { approvePluginInstall, auditPluginInstall, proposePluginInstall } from '../src/plugins/installation-approvals.mjs';
 import { approveAgentSpec, auditAgentApprovals, proposeAgentSpec } from '../src/agents/agent-spec-approvals.mjs';
 
 try {
@@ -19,10 +19,12 @@ try {
         result = await auditAgentApprovals(cwd);
     } else if (positionals.length === 2 && !Object.keys(values).length && verb === 'propose-plugin') {
         result = await proposePluginInstall(target);
+    } else if (positionals.length === 2 && !Object.keys(values).length && verb === 'audit-plugin') {
+        result = await auditPluginInstall(target);
     } else if (positionals.length === 2 && !Object.keys(values).length && verb === 'approve-plugin') {
         result = await approvePluginInstall(target);
     } else {
-        throw new Error('Usage: agent-spec-approval.mjs propose <file> [--root <repo>] [--tool <id>] | approve <hash> [--root <repo>] | audit [--root <repo>] | propose-plugin <directory> | approve-plugin <hash>');
+        throw new Error('Usage: agent-spec-approval.mjs propose <file> [--root <repo>] [--tool <id>] | approve <hash> [--root <repo>] | audit [--root <repo>] | propose-plugin <directory> | approve-plugin <hash> | audit-plugin <hash>');
     }
     console.log(JSON.stringify(result, null, 2));
 } catch (error) {

@@ -15,6 +15,8 @@ import {
     jsonRpcHandler,
     UserBuilder,
 } from '@a2a-js/sdk/server/express';
+import { authorPluginPackage, PLUGIN_DRAFT_OPERATION } from '../plugins/orchestrator-package-drafts.mjs';
+import { createAgentSpecDrafter } from '../agents/managed-agent-spec-drafts.mjs';
 import { dispatch } from '../orchestration/dispatch.mjs';
 import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -23,7 +25,7 @@ import { resolveGatewayUrl } from '../core/backend-url.mjs';
 import { readWorkbenchRegistry, RemoteTriggerTool } from '../tools/remote-trigger.mjs';
 import { matchesWorkbenchPeerToken, readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
 import { runSandboxCommand, SessionSandboxManager } from '../factory/sandbox-execution.mjs';
-import { createManagedRuntime } from './managed-runtime.mjs';
+import { createManagedRuntime, registeredAgentSpec, sameAgentSpec } from './managed-runtime.mjs';
 import { createRunJournal } from '../factory/run-journal.mjs';
 import { traceDocumentTools } from '../factory/document-audit.mjs';
 import { runGatewayTokenPreflight } from '../sandbox/gateway-preflight.mjs';
@@ -50,8 +52,8 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     if (workbenchInstance && (!agentSpec || !/^[a-f0-9-]{36}$/.test(workbenchInstance))) {
         throw new Error('A Workbench worker instance requires a compiled AgentSpec and a process identity.');
     }
-    if (agentSpec && (!local || agent || workflow || sandboxCompose || controlPlane)) {
-        throw new Error('--agent-spec requires a standalone local worker without --agent, --workflow, sandbox or managed mode.');
+    if (agentSpec && (!local || agent || workflow || sandboxCompose)) {
+        throw new Error('--agent-spec requires a local worker without --agent, --workflow or --sandbox-compose.');
     }
     if (!agentSpec && approvedTools.length) throw new Error('--approve-tool requires --agent-spec.');
     if (!agent && !workflow && !agentSpec) {
@@ -66,13 +68,23 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     if (sandboxCompose && (!local || agent !== 'worker')) throw new Error('--sandbox-compose requires a local Workbench worker.');
     const peerToken = local && readWorkbenchPeerToken();
     if (local && !peerToken) throw new Error('Run workbench init before starting a local A2A server.');
-    if (controlPlane && (!local || workflow || !['orchestrator', 'worker'].includes(agent))) {
+    if (controlPlane && (!local || workflow || (compiled ? compiled.orchestrator : !['orchestrator', 'worker'].includes(agent)))) {
         throw new Error('Managed A2A requires a local Workbench orchestrator or worker.');
     }
-    const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host, Boolean(controlPlane)) : null;
+    const registeredAgent = (controlPlane || sandboxCompose) ? findLocalAgent(agent, port, host, Boolean(controlPlane),
+        compiled ? 'repo-' + compiled.spec.scope.id : null) : null;
+    const pin = compiled && controlPlane ? {
+        definition_id: compiled.spec.metadata.id,
+        definition_version: compiled.spec.metadata.version,
+        definition_hash: compiled.spec.definitionHash,
+        effective_tools: [...compiled.spec.tools.allow].sort(),
+    } : null;
+    if (pin && !sameAgentSpec(pin, registeredAgentSpec(registeredAgent.compiled_worker))) {
+        throw new Error('Managed worker requires the approved AgentSpec from its registered Workbench root.');
+    }
     const agentCard = buildAgentCard({ agent, workflow, host, port, local, managed: Boolean(controlPlane), spec: compiled?.spec });
     const managed = controlPlane
-        ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id) })
+        ? createManagedRuntime(controlPlane, registeredAgent, { capabilities: agentCard.skills.map(skill => skill.id), agentSpec: pin })
         : null;
 let observe = () => {};
     if (local && !workflow && (compiled || ['orchestrator', 'worker'].includes(agent))) {
@@ -95,13 +107,14 @@ let observe = () => {};
     // The direct provider can reject an omitted max_tokens before producing any
     // output. Use a conservative Workbench-only cap: the shipped catalog does
     // not include every configured provider model or account budget.
-    if (local && !controlPlane) modelOptions.directMaxOutputTokens = 4096;
+    if (local && (!controlPlane || compiled)) modelOptions.directMaxOutputTokens = 4096;
     const { PluginRegistry } = await import('../plugins/registry.mjs');
     const { listLocalWorkflows } = await import('../agents/workflow_scaffold.mjs');
     const toolExecutor = compiled?.executor || await createServeExecutor(new PluginRegistry().scan(), modelOptions, managed !== null);
 
     const taskStore = new InMemoryTaskStore();
     const cancelledSet = new Set();
+    const compiledTasks = new Map();
 
     const executor = {
         async execute(requestContext, eventBus) {
@@ -119,6 +132,7 @@ let observe = () => {};
             const trace = (kind, fields) => observe(kind, { taskId, parentTaskId, definitionHash: compiled?.spec.definitionHash, ...fields });
             trace('task.submitted', { targetWorkerId, operation: publicMetadata.workbenchOperation === 'sandbox-exec' ? 'sandbox-exec' : 'delegate' });
             const signal = new AbortController();
+            if (compiled) compiledTasks.set(taskId, signal);
             const check = () => {
                 if (cancelledSet.has(taskId)) throw new AbortError('cancel requested');
                 if (signal.signal.aborted) throw new AbortError('client aborted');
@@ -139,15 +153,26 @@ let observe = () => {};
                 trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
-            const deadline = compiled && setTimeout(() => signal.abort(), compiled.spec.limits.timeout_seconds * 1000);
+            const operation = userMessage.metadata?.workbenchOperation;
+            const authoring = operation === 'agent-spec-draft';
+            const pluginAuthoring = operation === PLUGIN_DRAFT_OPERATION;
+            const deadline = (compiled || authoring || pluginAuthoring) && setTimeout(() => signal.abort(),
+                (compiled?.spec.limits.timeout_seconds ?? 90) * 1000);
             try {
                 const workerId = userMessage.metadata?.workbenchWorkerId;
-                const operation = userMessage.metadata?.workbenchOperation;
+                if (pluginAuthoring && (!local || managed || workflow || agent !== 'orchestrator' || workerId !== undefined
+                    || !readWorkbenchRegistry().some(row => row.id === 'orchestrator' && row.workbench_mode === 'local'
+                        && row.agent_card_url === 'http://' + host + ':' + port + '/' + AGENT_CARD_PATH))) {
+                    throw new Error('Plugin authoring requires the registered Local Workbench orchestrator.');
+                }
+                if (authoring && (!managed || agent !== 'orchestrator' || !workerId)) {
+                    throw new Error('AgentSpec authoring requires a managed orchestrator and registered target root.');
+                }
                 if (compiled && !compiled.orchestrator && (workerId !== undefined || operation !== undefined)) {
                     throw new Error('A compiled local worker accepts direct tasks without Workbench routing metadata.');
                 }
-                if (operation !== undefined && operation !== 'sandbox-exec') throw new Error('Unknown Workbench operation.');
-                if (compiled?.orchestrator && (workerId === undefined || operation !== undefined)) {
+                if (operation !== undefined && operation !== 'sandbox-exec' && !authoring && !pluginAuthoring) throw new Error('Unknown Workbench operation.');
+                if (compiled?.orchestrator && !pluginAuthoring && (workerId === undefined || operation !== undefined)) {
                     throw new Error('The compiled orchestrator accepts workbench delegate requests to registered repo workers.');
                 }
                 if (managed) {
@@ -158,6 +183,24 @@ let observe = () => {};
                     throw new Error('This Workbench agent is not running in managed mode.');
                 }
                 trace('task.started');
+                if (pluginAuthoring) {
+                    const draft = await authorPluginPackage({ instruction, modelOptions, signal: signal.signal, taskId, cwd });
+                    trace('plugin.package.proposed', { plugin: draft.name, pluginVersion: draft.version, pluginPackageHash: draft.digest });
+                    await finish(true, JSON.stringify(draft), undefined, 1);
+                    return;
+                }
+                if (authoring) {
+                    const target = readWorkbenchRegistry().find(row => row.id === workerId && row.kind === 'repository');
+                    if (!target) throw new Error('AgentSpec authoring target is not a registered repository.');
+                    const draft = await createAgentSpecDrafter({
+                        instruction, target, modelOptions, signal: signal.signal,
+                        submit: candidate => managed.stageAgentSpec(attempt, candidate),
+                    });
+                    trace('agent.definition.proposed', { proposalId: draft.proposal_id, targetWorkerId: target.id,
+                        definitionHash: draft.draft.agent_spec.definition_hash });
+                    await finish(true, JSON.stringify(draft), undefined, 1);
+                    return;
+                }
                 if (workerId !== undefined) {
                     if (!local || agent !== 'orchestrator') throw new Error('Workbench delegation requires the local orchestrator.');
                     const worker = readWorkbenchRegistry().find(entry => entry.id === workerId && entry.kind === 'repository');
@@ -218,6 +261,42 @@ let observe = () => {};
                     await finish(typedOk, JSON.stringify(evidence));
                     return;
                 }
+                const taskTools = compiled && {
+                    ...toolExecutor,
+                    execute: (name, args) => toolExecutor.execute(name, args, {
+                        signal: signal.signal,
+                        taskId,
+                        definitionHash: compiled.spec.definitionHash,
+                        ...(managed && { managedPatch: {
+                            dispatchRef: attempt.dispatchRef, rootId: registeredAgent.id,
+                            submit: proposal => managed.stagePatch(attempt, proposal),
+                        } }),
+                        async delegate({ endpoint, task }) {
+                            check();
+                            if (publicMetadata.workbenchWorkerHandoff) {
+                                throw new Error('A compiled Workbench worker may perform one peer handoff per task chain');
+                            }
+                            const worker = readWorkbenchRegistry().find(row => row.agent_card_url === endpoint && row.kind === 'repository');
+                            const card = worker?.agent_card_url && new URL(worker.agent_card_url);
+                            if ((worker?.workbench_mode === 'managed') !== Boolean(managed) || !card || card.protocol !== 'http:'
+                                || card.hostname !== '127.0.0.1' || !card.port || Number(card.port) === port
+                                || card.username || card.password || card.search || card.hash
+                                || card.pathname !== '/' + AGENT_CARD_PATH) {
+                                throw new Error('Select another registered Workbench repository worker using the same mode');
+                            }
+                            const dispatchRef = managed
+                                ? await managed.authorizeDelegation(attempt, worker.id, task, undefined, true) : undefined;
+                            trace('handoff.sent', { targetWorkerId: worker.id });
+                            let receipt;
+                            const output = await RemoteTriggerTool.call({ endpoint: card.href, task, protocol: 'a2a',
+                                parentTaskId: taskId, workerHandoff: true, dispatchRef, signal: signal.signal, onTask: result => { receipt = result; } });
+                            check();
+                            const success = !output.startsWith('A2A error:');
+                            trace(success ? 'handoff.returned' : 'handoff.failed', { targetWorkerId: worker.id, ...receipt });
+                            return { success, output };
+                        },
+                    }),
+                };
                 const outcome = await dispatch({
                     type: 'invoke',
                     source: 'a2a:serve',
@@ -227,7 +306,7 @@ let observe = () => {};
                     substrate: 'direct',
                     signal: signal.signal,
                 }, {
-                    toolExecutor,
+                    toolExecutor: taskTools || toolExecutor,
                     listRunnables: () => toolExecutor.listRunnables(),
                     listLocalWorkflows: () => listLocalWorkflows(cwd),
                     renderEvent: (event) => {
@@ -235,7 +314,7 @@ let observe = () => {};
                         if (event.type === 'tool_call' || event.type === 'tool_done') {
                             if (event.type === 'tool_call') toolCalls += 1;
                             const { tool, call_id, duration_ms, success, args, agent: delegatedAgent, _mcp_server: mcpServer,
-                                _plugin: plugin, toolId, toolProvider, toolProviderVersion, toolSchemaHash } = event.data || {};
+                                _plugin: plugin, toolId, toolProvider, toolProviderVersion, toolSchemaHash, sandboxId, revision, patchId, patchHash, pluginPackageHash } = event.data || {};
                             const toolName = tool?.toLowerCase();
                             trace(event.type === 'tool_call' ? 'tool.started' : 'tool.finished', {
                                 tool: shortIdentifier(tool), callId: shortIdentifier(call_id), durationMs: numberOrNull(duration_ms),
@@ -243,7 +322,7 @@ let observe = () => {};
                                 skill: toolName === 'skill' || toolName === 'skill_view' ? shortIdentifier(args?.skill || args?.name) : undefined,
                                 subagent: toolName === 'delegate' ? shortIdentifier(delegatedAgent?.slug || args?.agent || args?.slug || args?.name || args?.sub_agent) : undefined,
                                 mcpServer: shortIdentifier(mcpServer),
-                                ...(compiled ? { plugin: shortIdentifier(plugin), toolId, toolProvider, toolProviderVersion, toolSchemaHash } : {}),
+                                ...(compiled ? { plugin: shortIdentifier(plugin), toolId, toolProvider, toolProviderVersion, toolSchemaHash, sandboxId, revision, patchId, patchHash, pluginPackageHash } : {}),
                             });
                             if (event.type === 'tool_done') traceDocumentTools(trace, event.data);
                         }
@@ -291,11 +370,16 @@ let observe = () => {};
                 }
             } finally {
                 if (deadline) clearTimeout(deadline);
+                if (compiled) {
+                    compiledTasks.delete(taskId);
+                    cancelledSet.delete(taskId);
+                }
             }
         },
         async cancelTask(taskId) {
             if (managed) throw new Error('Managed cancellation must be authorized by the Control Plane.');
             cancelledSet.add(taskId);
+            compiledTasks.get(taskId)?.abort();
         },
     };
 

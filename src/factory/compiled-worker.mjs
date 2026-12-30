@@ -38,7 +38,7 @@ export async function prepareCompiledWorker({ cwd, source, approvedIds, dryRun, 
         && candidate.definitionVersion <= active.definition_version) {
         throw new Error('Increment metadata.version before replacing the active compiled definition.');
     }
-    return dryRun ? candidate : { ...await writeCompiledAgent({ cwd, candidate }), effectiveTools: spec.tools.allow };
+    return dryRun ? candidate : { ...await writeCompiledAgent({ cwd, candidate }), effectiveTools: spec.tools.allow, access: spec.execution.access };
 }
 
 async function lifecycle(cardUrl, action, instance) {
@@ -140,7 +140,7 @@ export async function activateCompiledWorker({ setup, candidate, approvedIds, or
                 } : {}) } };
         if (!orchestrator) routes.managed ??= workbenchCardUrl('127.0.0.1', setup.managedAgentPort);
         const row = orchestrator ? buildOrchestratorRow({ port, extra }) : buildRepositoryRow({
-            id, projectHash, projectRoot, endpoint: url, access: 'read-only', agentSlug: candidate.agentId, extra,
+            id, projectHash, projectRoot, endpoint: url, access: candidate.access, agentSlug: candidate.agentId, extra,
         });
         upsertRegistryRow(registry, withWorkbenchRoutes(row, 'local'));
         writeAgentRegistry(registry, registryPath);
@@ -179,5 +179,5 @@ export async function loadRecordedCandidate(record, cwd) {
         throw new Error('Recorded approval does not match the compiled artifact');
     }
     return { artifact: record.artifact, agentId: record.definition_id, definitionVersion: record.definition_version,
-        definitionHash: record.definition_hash, effectiveTools: spec.tools.allow, approvalBasis: 'recorded-local-init' };
+        definitionHash: record.definition_hash, effectiveTools: spec.tools.allow, access: spec.execution.access, approvalBasis: 'recorded-local-init' };
 }

@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { bahulamHome } from '../core/paths.mjs';
+import { userInfo } from 'node:os';
+import { bahulamHome, pluginDirs } from '../core/paths.mjs';
 import { preflightPlugin } from './preflight.mjs';
 import { PluginRegistry } from './registry.mjs';
 
+export const compiledPluginDirectory = () => path.join(bahulamHome(), 'factory', 'compiled-plugins');
 const base = () => path.join(bahulamHome(), 'factory', 'plugin-proposals');
 const MANIFEST_RECEIPT = '.bahulam-approved-install.json';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -46,14 +48,14 @@ async function validatePackage(dir) {
     return { name, version, warnings: checked.warnings };
 }
 
-export async function proposePluginInstall(source) {
+export async function proposePluginInstall(source, { authoring } = {}) {
     await fs.mkdir(base(), { recursive: true, mode: 0o700 });
     const temporary = await fs.mkdtemp(path.join(base(), '.stage-'));
     try {
         const payload = path.join(temporary, 'package');
         await fs.mkdir(payload, { mode: 0o700 });
         const digest = await snapshot(await fs.realpath(source), payload);
-        const record = { ...await validatePackage(payload), digest, proposedAt: new Date().toISOString() };
+        const record = { ...await validatePackage(payload), digest, proposedAt: new Date().toISOString(), ...(authoring && { authoring }) };
         await fs.writeFile(path.join(temporary, 'proposal.json'), JSON.stringify(record, null, 2), { mode: 0o600 });
         await fs.rename(temporary, path.join(base(), digest));
         return record;
@@ -73,8 +75,8 @@ export async function approvePluginInstall(digest) {
             || record.digest !== digest) throw new Error('Staged package changed after validation.');
         const checked = await validatePackage(payload);
         if (checked.name !== record.name || checked.version !== record.version) throw new Error('Staged plugin identity changed.');
-        if (new PluginRegistry().scan().get(checked.name)) throw new Error('A plugin with this name is already installed.');
-        const dir = path.join(bahulamHome(), 'plugins');
+        if (new PluginRegistry({ pluginDirs: [...pluginDirs(), compiledPluginDirectory()] }).scan().get(checked.name)) throw new Error('A plugin with this name is already installed.');
+        const dir = record.authoring ? compiledPluginDirectory() : path.join(bahulamHome(), 'plugins');
         await fs.mkdir(dir, { recursive: true, mode: 0o700 });
         const target = path.join(dir, checked.name);
         const lockPath = path.join(dir, '.' + checked.name + '.install.lock');
@@ -87,7 +89,8 @@ export async function approvePluginInstall(digest) {
             } catch (error) {
                 if (error.code !== 'ENOENT') throw error;
             }
-            const approved = { ...record, approvedAt: new Date().toISOString(), installation: target };
+            const approved = { ...record, approvedAt: new Date().toISOString(), approvedBy: userInfo().username,
+                installedAt: new Date().toISOString(), installation: target };
             await fs.writeFile(receipt, JSON.stringify(approved, null, 2), { flag: 'wx', mode: 0o600 });
             recorded = true;
             await fs.writeFile(path.join(payload, MANIFEST_RECEIPT), JSON.stringify({ digest }), { flag: 'wx', mode: 0o600 });
@@ -104,6 +107,20 @@ export async function approvePluginInstall(digest) {
     } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 }
 
+
+export async function auditPluginInstall(digest) {
+    if (!/^[a-f0-9]{64}$/u.test(digest)) throw new Error('Provide a valid plugin package hash.');
+    const directory = path.join(base(), digest);
+    const proposal = JSON.parse(await fs.readFile(path.join(directory, 'proposal.json'), 'utf8'));
+    if (await snapshot(path.join(directory, 'package')) !== digest || proposal.digest !== digest) {
+        throw new Error('Staged package changed after validation.');
+    }
+    let approval;
+    try { approval = JSON.parse(await fs.readFile(path.join(directory, 'approval.json'), 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const verified = approval ? await approvedInstallDigest(await fs.realpath(approval.installation), proposal) === digest : false;
+    return { proposal, package: path.join(directory, 'package'), approval: approval ?? null, verified };
+}
 
 export async function approvedInstallDigest(dir, { name, version }) {
     let marker;

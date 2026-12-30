@@ -13,6 +13,7 @@
  * bahulam-control-plane/docs/workbench-agent-runtime-contract.md.
  */
 
+import { registeredAgentSpec } from './managed-runtime.mjs';
 import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -62,6 +63,7 @@ export async function syncWorkbenchRoots(registry) {
             access: row.access,
             project_hash: row.project_hash ?? null,
             agent_id: row.id,
+            ...(row.compiled_worker && { agent_spec: registeredAgentSpec(row.compiled_worker) }),
         }));
     if (roots.some(root => typeof root.canonical_path !== 'string' || !root.canonical_path)) {
         throw new Error('Every registered Workbench root needs a canonical local path before Control Plane sync.');
@@ -76,6 +78,16 @@ export async function syncWorkbenchRoots(registry) {
     }
     return { workbenchId: result.workbench_id, rootIds: result.root_ids };
 }
+
+export const stageManagedPatch = draft => post('/v1/agent-runtime/patches', draft);
+export const getManagedPatch = id => request('GET', '/v1/agent-runtime/patches/' + id);
+export const approveManagedPatch = (id, hash) =>
+    post('/v1/agent-runtime/patches/' + id + '/approve', { patch_hash: hash });
+
+export const stageManagedAgentSpec = draft => post('/v1/agent-runtime/agent-spec-proposals', draft);
+export const getManagedAgentSpec = id => request('GET', '/v1/agent-runtime/agent-spec-proposals/' + id);
+export const approveManagedAgentSpec = (id, hash) =>
+    post('/v1/agent-runtime/agent-spec-proposals/' + id + '/approve', { definition_hash: hash });
 
 export async function getWorkbenchInventory() {
     return request('GET', '/v1/agent-runtime/workbench');
@@ -101,6 +113,7 @@ export function createControlPlaneHttpAdapter() {
                 status: identity.status,
                 observed_at: identity.observedAt,
                 capabilities: identity.capabilities,
+                ...(identity.agentSpec && { agent_spec: identity.agentSpec }),
             });
         },
 
@@ -109,6 +122,7 @@ export function createControlPlaneHttpAdapter() {
                 agent_id: request.agentId,
                 process_instance_id: request.processInstanceId,
                 role: request.role,
+                ...(request.agentSpec && { agent_spec: request.agentSpec }),
                 agent_card_url: request.agentCardUrl,
                 dispatch_ref: request.dispatchRef,
                 a2a_task_id: request.a2aTaskId,
@@ -124,20 +138,26 @@ export function createControlPlaneHttpAdapter() {
                 runId: result.run_id,
                 taskId: result.task_id,
                 attemptId: result.attempt_id,
+                agentSpec: result.agent_spec,
             };
         },
 
-        async authorizeDelegation({ parent, workerId, instructionDigest, operation }) {
+        async authorizeDelegation({ parent, workerId, instructionDigest, operation, workerHandoff }) {
             const result = await post('/v1/agent-runtime/delegations', {
                 parent_run_id: parent.runId,
                 parent_task_id: parent.taskId,
                 parent_attempt_id: parent.attemptId,
+                parent_process_instance_id: parent.processInstanceId,
+                ...(workerHandoff && { worker_handoff: true }),
                 worker_id: workerId,
                 instruction_digest: instructionDigest,
                 operation: operation ?? null,
             });
             return { authorized: result.authorized, workerId: result.worker_id, dispatchRef: result.dispatch_ref };
         },
+
+        stageAgentSpec: stageManagedAgentSpec,
+        stagePatch: stageManagedPatch,
 
         async recordEvent(event) {
             const result = await post('/v1/agent-runtime/events', {

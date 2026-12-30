@@ -141,7 +141,7 @@ export async function approvedWorkbenchCandidate(cwd) {
     const { spec } = await loadCompiledAgent({ artifact: record.artifact, approvedIds: record.effectiveTools, cwd: root });
     if (spec.metadata.id !== record.agentId || spec.metadata.version !== record.definitionVersion
         || spec.definitionHash !== record.definitionHash) throw new Error('Approved worker does not match its compiled artifact');
-    return { ...record, effectiveTools: spec.tools.allow, approvalBasis: 'local-owner-approval' };
+    return { ...record, effectiveTools: spec.tools.allow, access: spec.execution.access, approvalBasis: 'local-owner-approval' };
 }
 
 export async function loadApprovedInvocation({ cwd, agent }) {

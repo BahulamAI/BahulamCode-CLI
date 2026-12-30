@@ -1,3 +1,4 @@
+import { registeredAgentSpec } from './managed-runtime.mjs';
 import { createControlPlaneHttpAdapter } from './control-plane-client.mjs';
 import { defaultRegistryPath, loadAgentRegistry, writeAgentRegistry } from '../sandbox/registry.mjs';
 import { readWorkstationConfig, writeWorkstationConfig, workstationConfigPath } from '../factory/workstation-config.mjs';
@@ -35,12 +36,14 @@ async function resyncLiveRuntimes(adapter, registry) {
         try { url = new URL(row.agent_card_url); } catch { continue; }
         if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname)) continue;
         const probe = await probeAgentCard(row.agent_card_url);
-        const managedCard = probe.ok && probe.managed === true;
+        const managedCard = probe.ok && probe.managed === true && (!row.compiled_worker
+            || probe.capabilities?.extensions?.includes('bahulam:agent-spec-sha256:' + row.compiled_worker.definition_hash));
         await adapter.registerRuntime({
             agentId: row.id,
             processInstanceId: row.process_instance_id,
-            role: row.agent_slug,
-            rootId: row.agent_slug === 'worker' ? row.id : null,
+            role: row.kind === 'repository' ? 'worker' : 'orchestrator',
+            ...(row.compiled_worker && { agentSpec: registeredAgentSpec(row.compiled_worker) }),
+            rootId: row.kind === 'repository' ? row.id : null,
             agentCardUrl: row.agent_card_url,
             status: managedCard ? 'ready' : 'unavailable',
             observedAt: new Date().toISOString(),

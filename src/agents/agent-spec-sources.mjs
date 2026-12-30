@@ -147,12 +147,17 @@ export async function previewLegacyMigration({ source, scope, toolMap, timeout, 
     });
     const supported = new Set(['id', 'slug', 'name', 'description', 'aliases', 'role', 'prompt', 'tools',
         'can_delegate', 'max_iterations', 'maxTurns', 'max_turns']);
+    const capabilities = raw.capabilities;
+    const skills = Array.isArray(capabilities) && capabilities.every(id => typeof id === 'string' && /^[a-z][a-z0-9_.-]*$/u.test(id))
+        ? [...new Set(capabilities)].map(id => ({ id, name: id })) : undefined;
+    if (skills) supported.add('capabilities');
     const stem = path.basename(source, path.extname(source));
     const yaml = dump({
         apiVersion: 'agents.bahulam.ai/v1', kind: 'Agent',
         metadata: { id, version: 1, name: agent.name, description: agent.description, aliases: agent.aliases.map(slug) },
         spec: { role: agent.role, instructions: './' + stem + '.prompt.md',
             model: { policy: 'platform-default', route: 'platform' }, tools: { allow: tools },
+            ...(skills ? { skills } : {}),
             delegation: { allowed: agent.can_delegate }, execution: { kind: execution, root: '.', access },
             limits: { max_turns: agent.max_iterations ?? maxTurns, timeout_seconds: timeout } },
     });

@@ -7,7 +7,9 @@ import test from 'node:test';
 import { createAgentRegistry } from '../src/agents/registry.mjs';
 import { AgentLoader } from '../src/agents/loader.mjs';
 import { approveAgentSpec, approvedWorkbenchCandidate, auditAgentApprovals, loadApprovedInvocation, proposeAgentSpec } from '../src/agents/agent-spec-approvals.mjs';
-import { approvePluginInstall, proposePluginInstall } from '../src/plugins/installation-approvals.mjs';
+import { compileInstalledAgent, loadCompiledAgent } from '../src/agents/agent-spec-local.mjs';
+import { stageOrchestratorPackage } from '../src/plugins/orchestrator-package-drafts.mjs';
+import { approvePluginInstall, auditPluginInstall, proposePluginInstall } from '../src/plugins/installation-approvals.mjs';
 import { PluginRegistry } from '../src/plugins/registry.mjs';
 import { runNode } from '../src/orchestration/node-runner.mjs';
 
@@ -128,3 +130,39 @@ test('plugin approval installs a verified package without importing its handler'
     await assert.rejects(loadApprovedInvocation({ cwd: dir, agent }), /differs from the approved package/);
 });
 
+
+test('orchestrator package stays inert until installation and only an approved AgentSpec can bind it', async t => {
+    const cwd = await profile(t);
+    const draft = await stageOrchestratorPackage({
+        name: 'draft-fixture', version: '1.0.0', tool: 'fixture_reply', description: 'Return a test greeting',
+        parameters: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } },
+        source: 'export function call({ name }) { return { success: true, output: "Hello, " + name }; }',
+    }, { taskId: 'authoring-fixture', signal: new AbortController().signal });
+    assert.equal((await auditPluginInstall(draft.digest)).approval, null);
+    const tool = 'plugin.draft-fixture.fixture_reply';
+    await fs.writeFile(path.join(cwd, 'agent.yaml'), JSON.stringify({
+        apiVersion: 'agents.bahulam.ai/v1', kind: 'Agent',
+        metadata: { id: 'project.test-worker', version: 1, name: 'Test Worker' },
+        spec: { role: 'coding', instructions: './worker.md', model: { policy: 'platform-default', route: 'platform' },
+            tools: { allow: [tool] }, execution: { kind: 'a2a', root: '.', access: 'read-only' },
+            limits: { max_turns: 3, timeout_seconds: 30 } },
+    }));
+    await fs.writeFile(path.join(cwd, 'worker.md'), 'Call the approved tool.');
+    const compile = ids => compileInstalledAgent({ cwd, source: 'agent.yaml', approvedIds: ids });
+    await assert.rejects(compile([tool]), /no registered provider/);
+    const installed = await approvePluginInstall(draft.digest);
+    assert.equal(new PluginRegistry().scan().get('draft-fixture'), null);
+    const audit = await auditPluginInstall(draft.digest);
+    assert.equal(audit.proposal.authoring.taskId, 'authoring-fixture');
+    assert.ok(audit.approval.approvedBy && audit.approval.installedAt && audit.verified);
+    await assert.rejects(compile([]), /no registered provider/);
+    const { artifact } = await compile([tool]);
+    const { executor } = await loadCompiledAgent({ artifact, approvedIds: [tool], cwd });
+    const output = await executor.execute('plugin__draft-fixture__fixture_reply', { name: 'Sunitha' });
+    assert.equal(output.output, 'Hello, Sunitha');
+    assert.equal(output.pluginPackageHash, draft.digest);
+    await fs.appendFile(path.join(installed.installation, 'tool.mjs'), '\n// drift');
+    const rejected = await executor.execute('plugin__draft-fixture__fixture_reply', { name: 'Sunitha' });
+    assert.equal(rejected.success, false);
+    assert.match(rejected.output, /Plugin files changed after startup/);
+});

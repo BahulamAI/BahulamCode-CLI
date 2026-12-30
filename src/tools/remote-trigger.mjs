@@ -54,7 +54,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, onEvent: input.onEvent, signal: input.signal });
+            return callA2AAgent({ endpoint, task: input.task, timeoutMs: input.timeout || 300000, fireAndForget: input.async, delegateTo: input.delegateTo, operation: input.operation, dispatchRef: input.dispatchRef, parentTaskId: input.parentTaskId, workerHandoff: input.workerHandoff, onTask: input.onTask, onUsage: input.onUsage, onToolCalls: input.onToolCalls, onEvent: input.onEvent, signal: input.signal });
         }
 
         try {
@@ -99,7 +99,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, onTask, onUsage, onToolCalls, onEvent, signal }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, workerHandoff, onTask, onUsage, onToolCalls, onEvent, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -157,6 +157,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
                 ...(operation && { workbenchOperation: operation }),
                 ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
                 ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
+                ...(localHost && workerHandoff === true && { workbenchWorkerHandoff: true }),
             },
         });
 
