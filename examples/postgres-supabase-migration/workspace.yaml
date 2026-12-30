@@ -6,8 +6,8 @@ agents:
     source: agents/table-migrator.yaml
     port: 8861
     approveTools:
-      - plugin.postgres-supabase-migration.prepare_table
-      - plugin.postgres-supabase-migration.restore_table
+      - plugin.postgres.prepare_table
+      - plugin.supabase.restore_table
   - id: plugin.postgres-supabase-migration.migration-verifier
     source: agents/migration-verifier.yaml
     port: 8863
@@ -18,3 +18,9 @@ agents:
     port: 8862
     approveTools:
       - plugin.postgres-supabase-migration.write_summary
+  - id: plugin.postgres-supabase-migration.postgres-fixture
+    source: agents/postgres-fixture.yaml
+    port: 8864
+    approveTools:
+      - plugin.postgres.create_postgres_fixture
+      - plugin.postgres.describe_postgres_table

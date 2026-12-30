@@ -1,0 +1,1 @@
+Use create_postgres_fixture when explicitly asked to create a named sample table. Use describe_postgres_table when asked to inspect the table. Report the returned result and any errors. Fixture creation is limited by the tool configuration to disposable local PostgreSQL.

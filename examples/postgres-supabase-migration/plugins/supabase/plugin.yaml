@@ -1,0 +1,26 @@
+apiVersion: bahulam.plugin/1
+kind: Plugin
+metadata:
+  name: supabase
+  version: 0.1.0
+  description: Supabase database tools for approved tables.
+config:
+  tools:
+    - name: restore_table
+      description: Restore an approved table archive into the configured Supabase PostgreSQL database.
+      tool: ./tools/restore.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [runId]
+        properties:
+          runId: { type: string }
+    - name: describe_supabase_table
+      description: Read column names and types for an allowlisted table using the configured target connection.
+      tool: ./tools/describe.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [table]
+        properties:
+          table: { type: string }

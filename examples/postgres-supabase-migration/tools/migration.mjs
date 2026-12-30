@@ -61,7 +61,25 @@ async function read(dir, name) {
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-export async function prepareTable({ table }, runPg = pg) {
+export async function createFixtureTable({ table }, runPg = pg) {
+    const allowlist = (process.env.BAHULAM_MIGRATION_TABLES || '').split(',').map(value => value.trim());
+    if (!['public.fixture', 'public.fixture_extra'].includes(table) || !allowlist.includes(table)) {
+        throw new Error('Fixture creation supports allowlisted public.fixture and public.fixture_extra tables.');
+    }
+    const env = connectionEnv('BAHULAM_MIGRATION_SOURCE_URL');
+    if (process.env.BAHULAM_MIGRATION_ALLOW_FIXTURE_CREATE !== '1'
+        || env.PGDATABASE !== 'fixture_source' || !['127.0.0.1', 'localhost', '::1'].includes(env.PGHOST)) {
+        throw new Error('Fixture creation requires an explicitly enabled loopback fixture_source database.');
+    }
+    const label = table === 'public.fixture' ? 'alpha' : 'beta';
+    const sql = 'CREATE TABLE ' + table + ' (id integer PRIMARY KEY, label text); '
+        + 'INSERT INTO ' + table + " VALUES (1, '" + label + "'), (2, NULL);";
+    await runPg('psql', ['--no-psqlrc', '--no-password', '--single-transaction',
+        '--set=ON_ERROR_STOP=1', '--command', sql], env);
+    return { table, rowsInserted: 2, status: 'created' };
+}
+
+export async function prepareTable({ table }, runPg = pg, inspectRows = readTableRows) {
     const allowlist = (process.env.BAHULAM_MIGRATION_TABLES || '').split(',').map(value => value.trim());
     if (!TABLE.test(table) || !allowlist.includes(table)) throw new Error('Table is outside the configured migration allowlist.');
     const env = connectionEnv('BAHULAM_MIGRATION_SOURCE_URL');
@@ -71,12 +89,20 @@ export async function prepareTable({ table }, runPg = pg) {
     await fs.mkdir(dir, { mode: 0o700 });
     const archive = path.join(dir, 'table.dump');
     await record(dir, 'prepared-request', { table });
+    let inspection;
+    try {
+        inspection = await describeTable({ table }, 'BAHULAM_MIGRATION_SOURCE_URL', inspectRows);
+        await record(dir, 'inspected', inspection);
+    } catch (error) {
+        await record(dir, 'prepare-failed', { table, stage: 'inspection' });
+        throw new Error('Table inspection failed for run ' + runId + '. ' + error.message);
+    }
     try {
         await runPg('pg_dump', ['--no-password', '--format=custom', '--strict-names', '--no-owner',
             '--no-privileges', '--table', table, '--file', archive], env);
         const archiveHash = await hashArchive(archive);
         await record(dir, 'prepared', { table, archiveHash });
-        return { runId, table, archiveHash, status: 'prepared' };
+        return { runId, table, columns: inspection.columns.length, archiveHash, status: 'prepared' };
     } catch {
         await record(dir, 'prepare-failed', { table });
         throw new Error('Archive preparation failed for run ' + runId + '. Check pg_dump availability and source access.');
@@ -116,6 +142,21 @@ async function readTableRows(args, env) {
     }
 }
 
+export async function describeTable({ table }, connection, query = readTableRows) {
+    const allowlist = (process.env.BAHULAM_MIGRATION_TABLES || '').split(',').map(value => value.trim());
+    if (!TABLE.test(table) || !allowlist.includes(table)) throw new Error('Table is outside the configured allowlist.');
+    const [schema, name] = table.split('.');
+    const sql = "SELECT coalesce(json_agg(row_to_json(c)), '[]'::json) FROM ("
+        + 'SELECT column_name, data_type, is_nullable FROM information_schema.columns '
+        + "WHERE table_schema = '" + schema + "' AND table_name = '" + name + "' ORDER BY ordinal_position) c";
+    const env = { ...connectionEnv(connection), PGOPTIONS: '-c default_transaction_read_only=on' };
+    const output = await query(['--no-psqlrc', '--no-password', '--quiet', '--tuples-only', '--no-align',
+        '--set=ON_ERROR_STOP=1', '--command', sql], env);
+    const columns = JSON.parse(output.toString());
+    if (!columns.length) throw new Error('Table is missing or not visible on the configured connection.');
+    return { table, columns };
+}
+
 export async function verifyRun({ runId }, readRows = readTableRows) {
     const dir = directory(runId);
     const restored = await read(dir, 'restore-completed');
@@ -148,7 +189,7 @@ export async function verifyRun({ runId }, readRows = readTableRows) {
 
 export async function writeSummary({ runId }) {
     const dir = directory(runId);
-    const steps = ['prepared-request', 'prepared', 'prepare-failed', 'restore-started', 'restore-failed', 'restore-completed', 'verification'];
+    const steps = ['prepared-request', 'inspected', 'prepared', 'prepare-failed', 'restore-started', 'restore-failed', 'restore-completed', 'verification'];
     const events = [];
     for (const name of steps) {
         const event = await read(dir, name);
@@ -156,11 +197,13 @@ export async function writeSummary({ runId }) {
     }
     if (!events.length || !TABLE.test(events[0].table)) throw new Error('No recorded migration exists for this run.');
     const archive = events.find(event => event.name === 'prepared');
+    const inspection = events.find(event => event.name === 'inspected');
     const verification = events.find(event => event.name === 'verification');
     const report = path.join(dir, 'summary.md');
     const temporary = report + '.' + randomUUID() + '.tmp';
     const lines = ['# PostgreSQL table migration', '', '- Run ' + runId, '- Table `' + events[0].table + '`',
         ...(archive ? ['- Archive SHA-256 `' + archive.archiveHash + '`'] : []), '',
+        ...(inspection ? ['- Inspected columns ' + inspection.columns.length, ''] : []),
         ...(verification ? ['## Verification', '', '- Rows match ' + (verification.matched ? 'yes' : 'no'),
             '- Source rows ' + verification.sourceRows, '- Destination rows ' + verification.targetRows, ''] : []),
         '## Recorded events', '', ...events.map(event => '- ' + event.time + ' ' + (event.name === 'verification' ? (event.matched ? 'verified' : 'verification-mismatch') : event.name)), ''];

@@ -25,7 +25,7 @@ const schema = validator.compile({
     },
 });
 
-export async function startWorkspace(filename, emit = console.log) {
+export async function readWorkspace(filename) {
     const config = load(await fs.readFile(filename, 'utf8'), { schema: JSON_SCHEMA });
     if (!schema(config)) throw new Error('Invalid A2A workspace: ' + validator.errorsText(schema.errors));
     for (const key of ['id', 'port']) {
@@ -34,6 +34,11 @@ export async function startWorkspace(filename, emit = console.log) {
         }
     }
 
+    return config;
+}
+
+export async function startWorkspace(filename, emit = console.log) {
+    const config = await readWorkspace(filename);
     const candidates = [];
     for (const agent of config.agents) {
         const { artifact, agentId } = await compilePluginAgent({

@@ -1,0 +1,15 @@
+apiVersion: agents.bahulam.ai/v1
+kind: Agent
+metadata:
+  id: plugin.postgres-supabase-migration.postgres-fixture
+  version: 1
+  name: PostgreSQL Fixture Operator
+spec:
+  role: worker
+  instructions: ./prompts/postgres-fixture.md
+  model: { policy: platform-default, route: platform }
+  skills: [{ id: postgres.fixture, name: Create and inspect local sample tables }]
+  tools: { allow: [plugin.postgres.create_postgres_fixture, plugin.postgres.describe_postgres_table] }
+  execution: { kind: a2a, root: ., access: governed-write }
+  limits: { max_turns: 4, timeout_seconds: 90 }
+  runtime: { capabilities: [streaming, a2a] }

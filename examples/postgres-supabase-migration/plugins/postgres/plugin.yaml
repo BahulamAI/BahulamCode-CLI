@@ -1,0 +1,35 @@
+apiVersion: bahulam.plugin/1
+kind: Plugin
+metadata:
+  name: postgres
+  version: 0.3.0
+  description: Postgres database tools for approved tables.
+config:
+  tools:
+    - name: prepare_table
+      description: Inspect and export one approved PostgreSQL table and return its run ID and archive hash.
+      tool: ./tools/prepare.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [table]
+        properties:
+          table: { type: string }
+    - name: describe_postgres_table
+      description: Read column names and types for an allowlisted table using the configured source connection.
+      tool: ./tools/describe.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [table]
+        properties:
+          table: { type: string }
+    - name: create_postgres_fixture
+      description: Create and seed an allowlisted sample table in the disposable local fixture_source database.
+      tool: ./tools/create-fixture.mjs
+      parameters:
+        type: object
+        additionalProperties: false
+        required: [table]
+        properties:
+          table: { type: string }
