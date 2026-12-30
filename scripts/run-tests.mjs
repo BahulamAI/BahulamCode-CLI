@@ -15,7 +15,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import * as url from 'node:url';
 
@@ -29,7 +30,7 @@ const runAll = args.includes('--all');
 
 const env = {
     ...process.env,
-    BAHULAM_HOME: process.env.BAHULAM_HOME || '/tmp/bahulam-code-test-home',
+    BAHULAM_HOME: process.env.BAHULAM_HOME || mkdtempSync(path.join(realpathSync(tmpdir()), 'bahulam-code-test-home-')),
 };
 
 // ── Skips ────────────────────────────────────────────────────────────────────
@@ -151,6 +152,7 @@ const UNIT_TESTS = [
     'test/test-windows-slug.mjs',
     'test/test-connect-byok.mjs',
     'test/test-workbench-rust-screen.mjs',
+    'test/test-agent-spec-compiler.mjs',
 ];
 
 // ── Integration tests ────────────────────────────────────────────────────────
@@ -170,6 +172,7 @@ const INTEGRATION_TESTS = [
     'test/e2e-sse-flow.mjs',
     'test/e2e-tool-roundtrip.mjs',
     'test/orchestration-smoke.mjs',
+    'test/test-compiled-a2a-worker.mjs',
 ];
 
 // ── Coverage guard ───────────────────────────────────────────────────────────
@@ -182,7 +185,7 @@ const onDisk = readdirSync(path.join(root, 'test'))
 
 const classified = new Set([...UNIT_TESTS, ...INTEGRATION_TESTS, ...SKIPPED.keys()]);
 const orphans = onDisk.filter((file) => !classified.has(file));
-const ghosts = [...classified].filter((file) => !onDisk.includes(file));
+const ghosts = [...classified].filter((file) => !existsSync(path.join(root, file)));
 
 const SKIPPED_LINES = onDisk.filter((file) => SKIPPED.has(file));
 
