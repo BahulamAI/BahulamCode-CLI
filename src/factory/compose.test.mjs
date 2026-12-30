@@ -28,13 +28,28 @@ import {
     startTemporal,
 } from './compose.mjs';
 
-/** The authoritative deployment Compose file (read-only; never modified here). */
-const DEPLOYMENT_COMPOSE = '/home/uday/work/axplusb/task/workspace/repo/bahulam-deploy-dashboard/docker-compose.yml';
-
 function writeCompose(yamlText) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac15-'));
     fs.writeFileSync(path.join(dir, 'docker-compose.yml'), yamlText);
     return dir;
+}
+
+/**
+ * Stands in for a deployment Compose file that declares no `temporal` profile.
+ *
+ * The suite must not read a checkout from the host: an absolute workspace path
+ * does not exist on a CI runner, so the assertion would throw instead of
+ * measuring the refusal it exists for. The fixture is built in a temp directory
+ * and removed by each caller's `finally`.
+ */
+function writeComposeWithoutTemporal() {
+    return writeCompose(`services:
+  opensandbox:
+    image: example/opensandbox
+  workstation:
+    image: example/workstation
+    profiles: ["workstation"]
+`);
 }
 
 const servicesBlock = (names, profile = TEMPORAL_PROFILE) => `services:
@@ -48,42 +63,51 @@ test('AC-15: every required Temporal service is named in one place', () => {
     assert.deepEqual(TEMPORAL_SERVICES, ['temporal', 'temporal-ui', 'temporal-admin-tools']);
 });
 
-test('AC-15: the authoritative deployment Compose file has NO temporal profile', () => {
+test('AC-15: a deployment Compose file with NO temporal profile is reported unavailable', () => {
     // This is the premise the typed error exists for. If the deployment ever adopts
     // Temporal, this test tells us so and the refusal path becomes dead code here.
-    const support = inspectTemporalSupport(DEPLOYMENT_COMPOSE);
-    assert.equal(support.available, false, 'deployment compose unexpectedly provides Temporal');
-    assert.equal(support.hasProfile, false);
-    assert.deepEqual(support.missingServices, [...TEMPORAL_SERVICES]);
+    const dir = writeComposeWithoutTemporal();
+    try {
+        const support = inspectTemporalSupport(path.join(dir, 'docker-compose.yml'));
+        assert.equal(support.available, false, 'fixture compose unexpectedly provides Temporal');
+        assert.equal(support.hasProfile, false);
+        assert.deepEqual(support.missingServices, [...TEMPORAL_SERVICES]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('AC-15: --temporal refuses with a TYPED error and never spawns docker', () => {
     let dockerInvoked = false;
-    const dir = path.dirname(DEPLOYMENT_COMPOSE);
-    assert.throws(
-        () => startTemporal(dir, { runner: () => { dockerInvoked = true; } }),
-        (error) => {
-            // Typed, so a caller can branch on it rather than matching message text.
-            assert.equal(error.name, 'TemporalUnavailableError');
-            assert.equal(error.code, 'temporal_unavailable');
-            assert.ok(error instanceof TemporalUnavailableError);
-            // Names the missing profile and every missing service (actionable).
-            assert.equal(error.missingProfile, true);
-            assert.deepEqual(error.missingServices, [...TEMPORAL_SERVICES]);
-            assert.match(error.message, /"temporal" profile/);
-            for (const service of TEMPORAL_SERVICES) {
-                assert.ok(error.message.includes(service), `message must name ${service}`);
-            }
-            // Names the file and tells the operator what to do.
-            assert.ok(error.message.includes('docker-compose.yml'));
-            assert.match(error.message, /drop --temporal/);
-            // No raw docker surface.
-            assert.doesNotMatch(error.message, /docker: |permission denied|Cannot connect to the Docker daemon/i);
-            return true;
-        },
-    );
-    // The refusal happened before the spawn: no half-started stack is possible.
-    assert.equal(dockerInvoked, false, 'docker compose must not be invoked when refusing');
+    const dir = writeComposeWithoutTemporal();
+    try {
+        assert.throws(
+            () => startTemporal(dir, { runner: () => { dockerInvoked = true; } }),
+            (error) => {
+                // Typed, so a caller can branch on it rather than matching message text.
+                assert.equal(error.name, 'TemporalUnavailableError');
+                assert.equal(error.code, 'temporal_unavailable');
+                assert.ok(error instanceof TemporalUnavailableError);
+                // Names the missing profile and every missing service (actionable).
+                assert.equal(error.missingProfile, true);
+                assert.deepEqual(error.missingServices, [...TEMPORAL_SERVICES]);
+                assert.match(error.message, /"temporal" profile/);
+                for (const service of TEMPORAL_SERVICES) {
+                    assert.ok(error.message.includes(service), `message must name ${service}`);
+                }
+                // Names the file and tells the operator what to do.
+                assert.ok(error.message.includes('docker-compose.yml'));
+                assert.match(error.message, /drop --temporal/);
+                // No raw docker surface.
+                assert.doesNotMatch(error.message, /docker: |permission denied|Cannot connect to the Docker daemon/i);
+                return true;
+            },
+        );
+        // The refusal happened before the spawn: no half-started stack is possible.
+        assert.equal(dockerInvoked, false, 'docker compose must not be invoked when refusing');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('AC-15: startTemporal STARTS cleanly when the profile and services exist', () => {
