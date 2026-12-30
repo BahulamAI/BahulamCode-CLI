@@ -101,6 +101,8 @@ For the complete default setup, run `node $entry workbench init --dir $repo`. Wo
 
 Workbench sandbox settings live in `~/.bahulam/factory/workstation.json` and contain no credentials. The default `sandbox.mode` is `auto`: reuse a healthy local server, otherwise start the configured Compose service. Choose `existing` to require a running server, `compose` to always manage the Compose service, or `disabled` to run the A2A workstation without OpenSandbox. The file can set `host`, `port`, `compose_dir`, and `build_context`; `--sandbox-mode` and the `BAHULAM_OPENSANDBOX_*` variables override it for a run.
 
+If another service owns the orchestrator port, export `BAHULAM_WORKBENCH_LOCAL_ORCHESTRATOR_PORT=8877` before running Local Workbench. Managed mode has a separate override, `BAHULAM_WORKBENCH_MANAGED_ORCHESTRATOR_PORT` (default `8778`). Values must be integers from 1024 to 65535. Keep the override set for init, discovery, and interactive sessions so startup and registered Agent Card routes agree. Existing orchestrator routes are updated when the override is set; repository worker ports are unaffected. This does not stop any service on the old port.
+
 ### Delegate a task
 
 After init, look up the worker for the selected repository and submit a task.

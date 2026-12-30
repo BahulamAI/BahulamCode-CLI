@@ -94,7 +94,7 @@ export async function runSetup({ cwd, composeDir, dryRun = false, env = process.
     const savedPort = savedRoute ? Number(new URL(savedRoute).port) : null;
     const agentPort = savedPort || repoAgentPort(hash, mode);
     const savedOrchestrator = savedRegistry.agents.find(row => row.id === 'orchestrator' || row.id === 'workbench-orchestrator');
-    const savedOrchestratorRoute = savedOrchestrator?.routes?.[mode]
+    const savedOrchestratorRoute = (savedOrchestrator && withWorkbenchRoutes(savedOrchestrator, mode).routes?.[mode])
         || (savedOrchestrator?.workbench_mode === mode ? savedOrchestrator.agent_card_url : null);
     const savedOrchestratorPort = savedOrchestratorRoute ? Number(new URL(savedOrchestratorRoute).port) : null;
     if (requestedOrchestratorPort && savedOrchestratorPort && requestedOrchestratorPort !== savedOrchestratorPort) {

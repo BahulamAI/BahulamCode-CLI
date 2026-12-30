@@ -13,9 +13,20 @@ export function repoAgentPort(hash, mode = 'local') {
     return LOCAL_REPO_PORT_BASE + (value % LOCAL_REPO_PORT_SPAN);
 }
 
-export function orchestratorAgentPort(mode = 'local') {
+function configuredOrchestratorPort(mode, env) {
+    const key = `BAHULAM_WORKBENCH_${mode.toUpperCase()}_ORCHESTRATOR_PORT`;
+    if (env[key] === undefined) return null;
+    const value = String(env[key]);
+    const port = Number(value);
+    if (!/^\d+$/.test(value) || !Number.isInteger(port) || port < 1024 || port > 65535) {
+        throw new Error(`${key} must be an integer between 1024 and 65535.`);
+    }
+    return port;
+}
+
+export function orchestratorAgentPort(mode = 'local', { env = process.env } = {}) {
     if (!WORKBENCH_MODES.includes(mode)) throw new Error(`Invalid Workbench mode: ${mode}`);
-    return mode === 'managed' ? 8778 : 8777;
+    return configuredOrchestratorPort(mode, env) ?? (mode === 'managed' ? 8778 : 8777);
 }
 
 export function workbenchCardUrl(host, port) {
@@ -23,15 +34,18 @@ export function workbenchCardUrl(host, port) {
 }
 
 /** Add both mode-specific routes and select the active route, migrating old single-route rows in place. */
-export function withWorkbenchRoutes(row, mode = 'local', { host = '127.0.0.1' } = {}) {
+export function withWorkbenchRoutes(row, mode = 'local', { host = '127.0.0.1', env = process.env } = {}) {
     if (!WORKBENCH_MODES.includes(mode)) throw new Error(`Invalid Workbench mode: ${mode}`);
     const routes = { ...(row.routes || {}) };
     const priorMode = row.workbench_mode === 'managed' || row.managed === true ? 'managed' : 'local';
     if (!routes[priorMode] && row.agent_card_url) routes[priorMode] = row.agent_card_url;
 
     if (row.kind === 'orchestrator' || row.id === 'orchestrator' || row.id === 'workbench-orchestrator') {
-        routes.local ??= workbenchCardUrl(host, orchestratorAgentPort('local'));
-        routes.managed ??= workbenchCardUrl(host, orchestratorAgentPort('managed'));
+        for (const routeMode of WORKBENCH_MODES) {
+            const configured = configuredOrchestratorPort(routeMode, env);
+            if (configured !== null) routes[routeMode] = workbenchCardUrl(host, configured);
+            else routes[routeMode] ??= workbenchCardUrl(host, orchestratorAgentPort(routeMode, { env }));
+        }
     } else if (row.project_hash) {
         routes.local ??= workbenchCardUrl(host, repoAgentPort(row.project_hash, 'local'));
         routes.managed ??= workbenchCardUrl(host, repoAgentPort(row.project_hash, 'managed'));

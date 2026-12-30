@@ -219,7 +219,7 @@ export async function startWorkbenchAgents(repos, {
     probe = probeAgentCard,
 } = {}) {
     const mode = extraArgs.includes('--control-plane') ? 'managed' : 'local';
-    orchestratorPort ??= orchestratorAgentPort(mode);
+    orchestratorPort ??= orchestratorAgentPort(mode, { env });
     const spawnCwd = os.tmpdir(); // avoid slow plugin scan from large cwd
     const pids = [];
     const allTargets = [
