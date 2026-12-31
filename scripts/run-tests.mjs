@@ -51,7 +51,108 @@ const SKIPPED = new Map([
 // Self-contained: no network, no spawned long-running processes, no auth tokens.
 // Must pass on any contributor machine with Node 22.21+ and `npm install`.
 const UNIT_TESTS = [
+    // ── `src/**` suites ──────────────────────────────────────────────────────
+    // REGISTRATION NOTE (F18): the orphan guard used to scan `test/` only, so an
+    // unregistered `src/**/*.test.mjs` silently never ran. All 43 src suites on disk are
+    // now listed here (none needed a skip), and the guard scans `src/**` too, so a
+    // newly-added src suite fails the run until someone classifies it. Registration is CI
+    // wiring, NOT proof of execution: this worktree has no `node_modules`, so most suites
+    // below fail ERR_MODULE_NOT_FOUND here and are only truly exercised once dependencies
+    // are staged.
     'src/context/v2/workspace-search.test.mjs',
+    // AC-16: the JetStream transport suite (nats-transport 13/13 with deps present).
+    'src/a2a/inbox.test.mjs',
+    // K-02 / AC-13: the Control Plane client contract. Asserts that Managed mode
+    // CONSUMES the server-issued run/task/attempt/dispatch identity instead of minting
+    // it locally. Before this registration the AC-13 fix had no CI protection at all.
+    'src/a2a/control-plane-client.test.mjs',
+    // AC-15: `--temporal` must refuse with a typed error naming the missing profile,
+    // never a raw docker failure and never a silent success.
+    'src/factory/compose.test.mjs',
+    // K-02 / AC-13: the Workbench session feed, including `applyTurn`'s run-id handling.
+    // NOTE: this suite imports `@a2a-js/sdk`, which is NOT vendored in this worktree
+    // (there is no `node_modules` here at all). It is therefore REGISTERED here but
+    // CANNOT EXECUTE in this checkout until dependencies are staged (`npm install`, or a
+    // staged deps dir). Registration is the CI wiring, not proof of execution — do not
+    // read its presence here as evidence that it passes in this worktree.
+    'src/workbench/test/session-feed.test.mjs',
+    // Agent card construction (skills[], local-workbench flagging) — pure, no I/O.
+    'src/a2a/serve.test.mjs',
+    // Knowledge-engine V1/V2 retriever selection, incl. version rejection ordering.
+    'src/context/knowledge-engine.test.mjs',
+    // V2 owner admission: committed-source isolation, project scope, index storage.
+    'src/context/v2/admission.test.mjs',
+    // V2 Code generation vs. frozen oracle artefacts, isolated generations.
+    'src/context/v2/code.test.mjs',
+    // Node V2 retrieval port: needs the `typescript` package (compiler bridge);
+    // skips its 4 Python-oracle cases unless BAHULAM_V2_REFERENCE_PYTHON is set.
+    'src/context/v2/node/port.test.mjs',
+    // Worker client protocol: Python cases self-skip without BAHULAM_TEST_WORKER_PYTHON.
+    'src/context/v2/worker-client.test.mjs',
+    // Contract writer: J+K completion payloads and payload_sha256 determinism (AC-13).
+    'src/contract/contract-writer.test.mjs',
+    // Transcript writer: one JSONL line per record, exact byte accounting, per-line flush.
+    'src/contract/transcript-writer.test.mjs',
+    // Contract schema validator: every kind, plus the invalid-enum/missing-field matrix.
+    'src/contract/validator.test.mjs',
+    // Event bus: A-K + USER record kinds emit with locked field names.
+    'src/events/events.test.mjs',
+    // Secret redaction: registered values and bearer headers never reach output.
+    'src/events/redaction.test.mjs',
+    // Workstation config defaults (auto) and persistence, separate from repo agent prefs.
+    'src/factory/workstation-config.test.mjs',
+    // Loop classifier: 137 => OOM, dependency failures => install-retry (AC-8).
+    'src/orchestration/loop/classifier.test.mjs',
+    // Double-Ctrl+C graceful abort window (TUI-Q5=B), incl. re-press after the window.
+    'src/orchestration/loop/graceful-exit.test.mjs',
+    // AC-6 run orchestration: USER->started->F->I->K->J ordering and teardown on success.
+    'src/orchestration/loop/loop-coordinator.test.mjs',
+    // Worker hashport formula and port probing (binds ephemeral 127.0.0.1 sockets only).
+    'src/orchestration/loop/preflight.test.mjs',
+    // GAP-07 recovery: attempt N/M accounting and the attempt budget.
+    'src/orchestration/loop/recovery.test.mjs',
+    // Replay re-renders an identical event sequence; missing transcript exits 2.
+    'src/orchestration/loop/replay.test.mjs',
+    // `run` verb argv/flag resolution (GAP-14 arg-source, --task bounds).
+    'src/orchestration/loop/run-verb.test.mjs',
+    // Teardown registers serve processes, SIGTERM->SIGKILL, idempotent second call.
+    'src/orchestration/loop/teardown.test.mjs',
+    // Transcript parsing: NDJSON splitting, line-numbered rejects, kind discrimination.
+    'src/orchestration/loop/transcript.test.mjs',
+    // F.status vocabulary locked to interface-lock typed-status/v1 + wrapper mapping.
+    'src/orchestration/loop/typed-status.test.mjs',
+    // Workbench repo list/add dispatch through argv arrays (no shell interpolation).
+    'src/orchestration/loop/workbench-dispatch.test.mjs',
+    // Runner fallback answers: final reply retained across tool turns.
+    'src/orchestration/runner.test.mjs',
+    // Managed agent self-heal: stale non-managed agents replaced, healthy ones reused.
+    'src/sandbox/test/agent-selfheal.test.mjs',
+    // Persistent wrapper session framing (4-byte BE length) with an injected spawnFactory.
+    'src/sandbox/test/persistent-wrapper-session.test.mjs',
+    // Shell quoting + repo-relative path mapping for the read/list/search adapter.
+    'src/sandbox/test/read-list-search-sandbox-adapter.test.mjs',
+    // Sandbox evidence -> tool-result mapping (pass/fail/empty stdout).
+    'src/sandbox/test/shell-sandbox-adapter.test.mjs',
+    // Remote trigger stream reconstruction must not duplicate already-final artefacts.
+    'src/tools/test/remote-trigger-stream.test.mjs',
+    // TUI bus adapter: subscribes to cli-core EventBus topics, kind normalization.
+    'src/tui/__tests__/bus-adapter.test.mjs',
+    // Chunk throttling: first chunk immediate, later chunks merged in-window.
+    'src/tui/__tests__/chunk-throttle.test.mjs',
+    // Plain-template logfmt: byte-exact templates, zero ANSI.
+    'src/tui/__tests__/logfmt.test.mjs',
+    // Stream purity: human->stdout, contract->state file, stderr empty.
+    'src/tui/__tests__/purity.test.mjs',
+    // Render-mode routing (plain when flags set or no TTY) and follow-mode pausing.
+    'src/tui/__tests__/router.test.mjs',
+    // V1/V2 workbench view rendering: setup steps, badges, sandbox columns.
+    'src/tui/__tests__/views.test.mjs',
+    // Repo discovery: single- and multi-repo roots (binds an ephemeral loopback probe).
+    'src/workbench/test/discover.test.mjs',
+    // Discovery events drive the workbench-setup view.
+    'src/workbench/test/discover-view.test.mjs',
+    // Live tool events create/complete call rows without inflating agent CALLS.
+    'src/workbench/test/live-tool-event.test.mjs',
     'test/test-display-payload-store.mjs',
     'test/test-rust-attachment-previews.mjs',
     'test/test-rust-interactions.mjs',
@@ -153,6 +254,13 @@ const UNIT_TESTS = [
     'test/test-connect-byok.mjs',
     'test/test-workbench-rust-screen.mjs',
     'test/test-agent-spec-compiler.mjs',
+    'test/lab/broker.test.mjs',
+    'test/lab/consumer.test.mjs',
+    'test/lab/contract.test.mjs',
+    'test/lab/fixture.test.mjs',
+    'test/lab/transport.test.mjs',
+    'test/lab/tui-cache.test.mjs',
+    'test/lab/wiring.test.mjs',
 ];
 
 // ── Integration tests ────────────────────────────────────────────────────────
@@ -178,14 +286,37 @@ const INTEGRATION_TESTS = [
 // ── Coverage guard ───────────────────────────────────────────────────────────
 // Any test file on disk that is not classified is an orphan. This is the guard
 // that stops a suite from quietly falling out of the runner.
+// It scans BOTH `test/` and `src/**`. Scoping it to `test/` only was the F18 defect:
+// `src/**` suites were never enumerated, so an unregistered (or newly added) src suite
+// silently never ran and no guard ever complained. Every one of the 43 src suites is now
+// explicitly classified below, so this wider scan is clean — and a *new* src suite will
+// fail the run until someone registers it or skips it with a stated reason.
 const onDisk = readdirSync(path.join(root, 'test'))
     .filter((name) => name.endsWith('.mjs'))
     .map((name) => `test/${name}`)
+    .concat(
+        collectMjs(path.join(root, 'test'))
+            .filter((file) => {
+                const rel = path.relative(path.join(root, 'test'), file).split(path.sep).join('/');
+                return rel.includes('/') && rel.endsWith('.test.mjs');
+            })
+            .map((file) => path.relative(root, file).split(path.sep).join('/')),
+    )
+    .concat(
+        collectMjs(path.join(root, 'src'))
+            .filter((file) => file.endsWith('.test.mjs'))
+            .map((file) => path.relative(root, file).split(path.sep).join('/')),
+    )
     .sort();
 
 const classified = new Set([...UNIT_TESTS, ...INTEGRATION_TESTS, ...SKIPPED.keys()]);
 const orphans = onDisk.filter((file) => !classified.has(file));
-const ghosts = [...classified].filter((file) => !existsSync(path.join(root, file)));
+// A registered suite is a ghost only when the path does not exist at all. This must
+// use the filesystem rather than the `test/`-only listing above, otherwise every
+// legitimate `src/**` registration is misreported as missing (the F18 defect).
+const ghosts = [...classified].filter(
+    (file) => !existsSync(path.join(root, file)),
+);
 
 const SKIPPED_LINES = onDisk.filter((file) => SKIPPED.has(file));
 

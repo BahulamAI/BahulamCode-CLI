@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import fs from 'node:fs/promises';
@@ -304,7 +305,14 @@ test('Workbench attributes an in-worker plugin call and gates a pinned two-repo 
         }
         await fs.writeFile(path.join(home, 'factory', 'workstation.json'), JSON.stringify({ control_plane: { enabled: true } }));
         const managedPrompt = prompt.replace('two-repo', 'docs-led two-repo');
-        const grant = () => createManagedDispatch({ agentId: 'orchestrator', instruction: managedPrompt, operation: 'review-prompt' });
+        // AC-13: `createManagedDispatch` consumes the server-issued identity and returns
+        // it; the dispatchRef used below is the SERVER's, not one minted here.
+        const grant = async () => (await createManagedDispatch({
+            agentId: 'orchestrator',
+            instruction: managedPrompt,
+            operation: 'review-prompt',
+            runId: randomUUID(),
+        })).dispatchRef;
         const { stdout: managedReview } = await runCli(process.execPath, [cliEntry, '--print', managedPrompt], { timeout: 25_000, windowsHide: true });
         assert.match(managedReview, /all-checks-matched/);
         const managedTaskId = managedReview.match(/^A2A task ([\w-]+)/)?.[1];

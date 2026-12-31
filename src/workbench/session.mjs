@@ -110,8 +110,17 @@ export function extractAnswer(result) {
 /**
  * Synthesize a completed NL turn into the store: USER + A2A request/response
  * + I_run, so V3 (run flow) and V7 (result) render the message's orchestration.
+ *
+ * AC-13: `runId` is REQUIRED and has no default. It used to default to
+ * `randomUUID()`, which silently minted a run identifier on any call site that forgot
+ * to pass one — the shape of default that let client-side minting hide. Callers in
+ * managed mode must pass the Control-Plane-issued run; offline callers must pass their
+ * own local id explicitly, so the choice is visible at every call site.
  */
-export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null, toolCalls = 0, runId = randomUUID() }) {
+export function applyTurn(store, { task, answer, repoName, terminalReason = 'success', usage = null, toolCalls = 0, runId }) {
+    if (typeof runId !== 'string' || !runId) {
+        throw new Error('applyTurn requires an explicit runId: pass the Control Plane issued run in managed mode, or a local id offline. It is never minted implicitly.');
+    }
     const messageId = randomUUID();
     const ts = nowIso();
     apply(store, { kind: KIND.USER, text: task, source: 'session', ts });
@@ -264,8 +273,16 @@ export async function runWorkbenchSession() {
                 result = { ok: false, answer: error.message };
             }
             if (signal?.aborted) return false;
+            // AC-13: `runWorkbenchReviewPrompt` always resolves a run — the
+            // Control-Plane-issued one in managed mode, an explicit local one offline —
+            // so there is no fallback here. A `?? randomUUID()` would re-introduce
+            // exactly the silent mint this cycle removed.
+            if (typeof result.runId !== 'string' || !result.runId) {
+                throw new Error('Workbench review did not resolve a run identifier.');
+            }
             applyTurn(store, { task: trimmed, answer: result.answer, repoName: 'Multi-repo review',
-                terminalReason: result.ok ? 'success' : 'fail', runId: result.runId, usage, toolCalls });
+                terminalReason: result.ok ? 'success' : 'fail',
+                runId: result.runId, usage, toolCalls });
             return { ok: result.ok, answer: result.answer, repoName: 'Multi-repo review' };
         }
         let worker = primaryWorker;
@@ -287,20 +304,43 @@ export async function runWorkbenchSession() {
         let lastUsage = null;
         let lastToolCalls = 0;
         let dispatchRef;
-        if (readWorkstationConfig().control_plane?.enabled === true) {
+        // AC-13: in MANAGED mode the Control Plane issues the run identifier; the CLI
+        // must not mint one. Only the OFFLINE path (no Control Plane) names its own run,
+        // because there is no server to ask. Previously this was an unconditional
+        // `randomUUID()`, which made "server-issued" true of task/attempt and false of
+        // the run — the identifier everything else hangs off.
+        const managed = readWorkstationConfig().control_plane?.enabled === true;
+        let runId;
+        if (managed) {
             try {
-                const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
-                dispatchRef = await createManagedDispatch({
+                const { createManagedDispatch, getWorkbenchInventory } =
+                    await import('../a2a/control-plane-client.mjs');
+                // The run must be opened ON a registered workbench, so read the current
+                // scope from the Control Plane rather than guessing one.
+                const inventory = await getWorkbenchInventory();
+                const workbenchId = inventory?.workbench_id;
+                const identity = await createManagedDispatch({
                     agentId: orchestrator.id ?? 'orchestrator',
                     instruction: task,
                     workerId: worker.id,
+                    workbenchId,
                 });
+                dispatchRef = identity.dispatchRef;
+                runId = identity.runId;
             } catch (error) {
                 const answer = `Control Plane dispatch failed: ${error.message}`;
                 onStatus(answer);
-                applyTurn(store, { task, answer, repoName, terminalReason: 'fail' });
+                // No server-issued run exists, so the failed turn gets its own local id
+                // purely for the local store record; nothing claims it is server-issued.
+                applyTurn(store, {
+                    task, answer, repoName, terminalReason: 'fail', runId: randomUUID(),
+                });
                 return { ok: false, answer, repoName };
             }
+        } else {
+            // Offline/local mode: there is no Control Plane to issue a run, so the local
+            // store owns the identity. This is explicit, not a silent default.
+            runId = randomUUID();
         }
         const result = await RemoteTriggerTool.call({
             endpoint: orchestrator.agent_card_url,
@@ -320,7 +360,7 @@ export async function runWorkbenchSession() {
         const raw = String(result).trim();
         const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
         const answer = failed ? raw : extractAnswer(result);
-        applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage, toolCalls: lastToolCalls });
+        applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage, toolCalls: lastToolCalls, runId });
         return { ok: !failed, answer, repoName };
     };
 

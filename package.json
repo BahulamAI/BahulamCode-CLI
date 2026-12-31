@@ -90,6 +90,7 @@
     "js-yaml": "^5.4.1",
     "mermaid": "^11.17.2",
     "monaco-editor": "^0.56.0",
+    "nats": "2.29.3",
     "pdf-parse": "^1.1.1",
     "react": "18.3.1",
     "tree-sitter-wasms": "^0.1.13",

@@ -8,6 +8,24 @@ import { searchWorkspace, WORKSPACE_SEARCH_BUDGET } from './workspace-search.mjs
 import { PinnedWordPiece } from './node/tokenizer.mjs';
 import { projectDir } from '../../core/paths.mjs';
 
+/**
+ * V2 Text is backed by Node's built-in `node:sqlite`, which only exists from
+ * Node 22.21. On an older runtime every retrieval here would throw
+ * ERR_KNOWLEDGE_ENGINE_UNAVAILABLE — a missing platform capability, not a
+ * defect in this code — so the affected cases skip with that reason instead of
+ * reporting a failure. The Code path does not need SQLite and still runs.
+ */
+const sqliteSkip = (() => {
+    // process.getBuiltinModule returns a falsy value for an unknown or compiled-out
+    // builtin (it does not throw), so both shapes must count as unavailable.
+    try {
+        return process.getBuiltinModule('node:sqlite') ? false
+            : 'requires Node >=22.21 with built-in node:sqlite';
+    } catch {
+        return 'requires Node >=22.21 with built-in node:sqlite';
+    }
+})();
+
 function fixture(t) {
     const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'v2-working-test-')));
     const root = path.join(temp, 'source'), oldHome = process.env.BAHULAM_HOME;
@@ -19,7 +37,7 @@ function fixture(t) {
     return { root, temp, write, git };
 }
 
-test('working Text sees edits, new files, renames and deletion without changing the source Git index', async t => {
+test('working Text sees edits, new files, renames and deletion without changing the source Git index', { skip: sqliteSkip }, async t => {
     const f = fixture(t);
     f.git('init', '-q'); f.write('guide.md', '# Sandbox\nOriginal OpenSandbox configuration.\n');
     f.git('add', '.'); f.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial');
@@ -41,7 +59,7 @@ test('working Text sees edits, new files, renames and deletion without changing 
     assert.equal(f.git('rev-parse', 'HEAD'), head);
 });
 
-test('standalone Markdown search respects ignores, path scope, instruction exclusions and symlinks', async t => {
+test('standalone Markdown search respects ignores, path scope, instruction exclusions and symlinks', { skip: sqliteSkip }, async t => {
     const f = fixture(t);
     f.write('.gitignore', 'ignored.md\n');
     f.write('ignored.md', '# Secret\nOpenSandbox ignored.\n');
@@ -62,7 +80,7 @@ test('standalone Markdown search respects ignores, path scope, instruction exclu
     assert.equal(exact.evidence[0].start, 1); assert.equal(exact.evidence[0].end, 2);
 });
 
-test('large fenced Markdown stays bounded and delivered ranges never overlap', async t => {
+test('large fenced Markdown stays bounded and delivered ranges never overlap', { skip: sqliteSkip }, async t => {
     const f = fixture(t);
     f.write('large.md', '# Large code example\n```js\nconst OUTBOX = [];\n' + 'OpenSandbox microVM orchestrator example\n'.repeat(500) + '```\n# Small evidence\nOpenSandbox requires healthy dependencies.\n');
     f.write('other.md', '# Tasks\n' + 'microVM orchestrator receives scoped tasks.\n'.repeat(80));
@@ -89,7 +107,7 @@ test('V2 Code navigation sees working changes and does not modify V1 artifacts',
     assert.equal(fs.readFileSync(path.join(legacy, 'bm25.json'), 'utf8'), 'legacy-marker');
 });
 
-test('default search tool routes documents through V2 and retains editing, explicit V1 and project scope', async t => {
+test('default search tool routes documents through V2 and retains editing, explicit V1 and project scope', { skip: sqliteSkip }, async t => {
     const f = fixture(t);
     const { createToolExecutor } = await import('../../core/tool-executor.mjs');
     const { ProjectRegistry } = await import('../../tools/project-overview.mjs');

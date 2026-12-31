@@ -5,6 +5,12 @@ import { createStore } from '../../tui/lib/store.mjs';
 import { renderView, formatUsageMeter } from '../../tui/index.mjs';
 import { summarizeA2AResult } from '../../tools/remote-trigger.mjs';
 import { feedRegEvents, applyTurn, shiftView, extractAnswer } from '../session.mjs';
+
+// AC-13: `applyTurn` no longer mints a run id implicitly. These tests exercise the
+// OFFLINE/local path, where the local store owns the identity, so each call passes one
+// explicitly -- which is exactly the visibility the removed default was hiding.
+let localRunSeq = 0;
+const localRunId = () => `local-run-${++localRunSeq}`;
 import { VIEW_NAMES, VIEW_HELP_LINES } from '../../tui/lib/view-labels.mjs';
 
 const REPOS = [
@@ -45,7 +51,7 @@ test('feedRegEvents only includes workers discovered in this session', () => {
 
 test('applyTurn populates run + A2A messages + answer', () => {
   const store = createStore();
-  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' , runId: localRunId() });
   assert.equal(store.userMessages.length, 1);
   assert.equal(store.messages.size, 1);
   assert.ok(store.run);
@@ -56,7 +62,7 @@ test('applyTurn populates run + A2A messages + answer', () => {
 
 test('V7 renders the synthesized answer', () => {
   const store = createStore();
-  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' , runId: localRunId() });
   const lines = renderView('7', store, { cols: 100, rows: 30, ansi: false });
   const text = lines.join('\n');
   assert.match(text, /Answer/);
@@ -66,7 +72,7 @@ test('V7 renders the synthesized answer', () => {
 test('V7 preserves a long answer across wrapped lines for the scrollable session pane', () => {
   const store = createStore();
   const answer = 'alpha '.repeat(40) + '\n' + 'omega '.repeat(40);
-  applyTurn(store, { task: 'review', answer, repoName: 'csv-tools' });
+  applyTurn(store, { task: 'review', answer, repoName: 'csv-tools' , runId: localRunId() });
   const lines = renderView('7', store, { cols: 50, rows: 200, ansi: false, shell: true });
   const displayed = lines.join('\n');
   assert.match(displayed, /alpha/);
@@ -97,7 +103,7 @@ test('shiftView cycles 0..8 in both directions', () => {
 
 test('view 8 shows the applied event log', () => {
   const store = createStore();
-  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' , runId: localRunId() });
   const text = renderView('8', store, { cols: 100, rows: 40, ansi: false }).join('\n');
   assert.match(text, /Plain Log/);
   assert.match(text, /RUN|A2A|USER/);
@@ -114,7 +120,7 @@ test('extractAnswer strips the delegate wrapper', () => {
 
 test('applyTurn marks failure via terminalReason', () => {
   const store = createStore();
-  applyTurn(store, { task: 'x', answer: 'A2A error: failed', repoName: 'r', terminalReason: 'fail' });
+  applyTurn(store, { task: 'x', answer: 'A2A error: failed', repoName: 'r', terminalReason: 'fail' , runId: localRunId() });
   assert.equal(store.run.terminal_reason, 'fail');
   assert.equal(store.run.exit_code, 1);
 });
@@ -157,12 +163,12 @@ test('summarizeA2AResult returns null usage when nothing was attached', () => {
 test('reported worker tool calls reach V3 and cumulative per-agent stats', () => {
   const store = createStore();
   feedRegEvents(store, REGISTRY, REPOS);
-  applyTurn(store, { task: 'list files', answer: 'listed', repoName: 'csv-tools', toolCalls: 2 });
+  applyTurn(store, { task: 'list files', answer: 'listed', repoName: 'csv-tools', toolCalls: 2 , runId: localRunId() });
   assert.equal(store.agents.get('csv-tools').stats.calls, 2);
   const runText = renderView('3', store, { cols: 100, rows: 30, ansi: false }).join('\n');
   assert.match(runText, /calls=2/);
   assert.match(runText, /csv-tools\s+SENT 0 RCV 0 CALLS 2/);
-  applyTurn(store, { task: 'read file', answer: 'read', repoName: 'csv-tools', toolCalls: 3 });
+  applyTurn(store, { task: 'read file', answer: 'read', repoName: 'csv-tools', toolCalls: 3 , runId: localRunId() });
   assert.equal(store.agents.get('csv-tools').stats.calls, 5);
   assert.match(renderView('3', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /calls=5/);
   assert.match(renderView('7', store, { cols: 100, rows: 30, ansi: false }).join('\n'), /csv-tools\s+SENT 0 RCV 0 CALLS 5/);
@@ -171,13 +177,13 @@ test('reported worker tool calls reach V3 and cumulative per-agent stats', () =>
 test('applyTurn persists usage on the run record', () => {
   const usage = { input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' };
   const store = createStore();
-  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage });
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage , runId: localRunId() });
   assert.deepEqual(store.run.usage, usage);
 });
 
 test('applyTurn omits usage from the run record when absent', () => {
   const store = createStore();
-  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  applyTurn(store, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' , runId: localRunId() });
   assert.equal(store.run.usage, undefined);
 });
 
@@ -186,6 +192,7 @@ test('V7 renders the cost/model-usage meter line', () => {
   applyTurn(store, {
     task: 'say hi', answer: 'Hi', repoName: 'csv-tools',
     usage: { input_tokens: 18700, output_tokens: 4, cost_usd: 0.0026, model: 'deepseek/deepseek-chat-v3-0324' },
+    runId: localRunId(),
   });
   const text = renderView('7', store, { cols: 100, rows: 30, ansi: false }).join('\n');
   assert.match(text, /Cost \/ Model\s+18\.7K in · 4 out · \$0\.0026 · deepseek\/deepseek-chat-v3-0324/);
@@ -193,12 +200,12 @@ test('V7 renders the cost/model-usage meter line', () => {
 
 test('V7 omits the cost meter when usage is absent or zeroed', () => {
   const empty = createStore();
-  applyTurn(empty, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' });
+  applyTurn(empty, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools' , runId: localRunId() });
   const emptyText = renderView('7', empty, { cols: 100, rows: 30, ansi: false }).join('\n');
   assert.doesNotMatch(emptyText, /Cost \/ Model/);
 
   const zeroed = createStore();
-  applyTurn(zeroed, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage: { input_tokens: 0, output_tokens: 0 } });
+  applyTurn(zeroed, { task: 'say hi', answer: 'Hi', repoName: 'csv-tools', usage: { input_tokens: 0, output_tokens: 0 } , runId: localRunId() });
   const zeroedText = renderView('7', zeroed, { cols: 100, rows: 30, ansi: false }).join('\n');
   assert.doesNotMatch(zeroedText, /Cost \/ Model/);
 });
