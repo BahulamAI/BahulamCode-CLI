@@ -66,3 +66,20 @@ test('a final event already inside the saved combined reply is not displayed twi
   assert.equal(items.filter(i=>i.kind==='event').length,0);
   assert.equal(items.filter(i=>i.role==='assistant').length,1);
 });
+
+test('Workbench resume retains chronological messages and worker attribution without the saved aggregate repeating', () => {
+  const users = [{role:'user',content:'inspect',order:0}];
+  const content = (order, agent, message, id) => ({order,event:{type:'content',data:{text:message,
+    message_id:id,source_agent_id:agent === 'main' ? 'orchestrator' : agent,agent_id:agent,turn_id:'t1'}}});
+  const replay = [content(1,'main','Checking.','root:1'),content(2,'worker','Evidence.','worker:1'),
+    content(3,'main','Verified.','root:2')];
+  const items = rustResumeItems(users,replay,[{role:'assistant',content:'Checking.\n\nVerified.',order:4}]);
+  assert.equal(items.filter(i=>i.role==='assistant').length,0);
+  assert.deepEqual(items.filter(i=>i.kind==='event').map(i=>[i.event.data.agent_id,i.event.data.text]),
+    [['main','Checking.'],['worker','Evidence.'],['main','Verified.']]);
+  const direct = rustResumeItems(users,[content(1,'worker','A and B.','worker:2'),
+    {order:2,event:{type:'turn_ended',data:{workbench_worker_reply:'worker'}}}],
+    [{role:'assistant',content:'Worker worker:\nA and B.',order:3}]);
+  assert.equal(direct.filter(i=>i.role==='assistant').length,0);
+  assert.equal(direct.filter(i=>i.event?.type==='content').length,1);
+});

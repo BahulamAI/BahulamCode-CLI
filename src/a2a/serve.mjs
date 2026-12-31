@@ -201,7 +201,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
             } : undefined;
             const childTask = text => conversationHandle
                 ? encodeWorkbenchTurn(decodeWorkbenchTurn(text).instruction, childConversation()) : text;
-            const events = serverEvents(eventBus, taskId, contextId);
+            const events = serverEvents(eventBus, taskId, contextId, telemetryAgentId);
             const { workbenchDispatchRef, ...publicMetadata } = userMessage.metadata || {};
             let attempt = null;
             let executionError = null;
@@ -283,8 +283,10 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                                     ...(data.taskId === acceptedChildId ? { parentTaskId: taskId,
                                         agentId: worker?.id || data.agentId } : {}) } }, () => {});
                             }
-                            if (event.marker === 'tool_call' || event.marker === 'tool_done') {
-                                events.render({ type: event.marker, data: { ...data, worker_id: data.worker_id || worker?.id } }, check);
+                            if (['tool_call', 'tool_done', 'content', 'content_partial'].includes(event.marker)) {
+                                const sourceWorker = data.source_task_id === acceptedChildId
+                                    ? worker?.id || data.worker_id : data.worker_id || worker?.id;
+                                events.render({ type: event.marker, data: { ...data, worker_id: sourceWorker } }, check);
                             }
                             input.onEvent?.(event);
                         },
@@ -1075,8 +1077,10 @@ function a2aMessageRecord({ messageId = null, responseToMessageId = null, fromAg
     };
 }
 
-function serverEvents(eventBus, taskId, contextId) {
+function serverEvents(eventBus, taskId, contextId, agentId) {
     const base = { taskId, contextId };
+    let sequence = 0;
+    let messageId;
     return {
         submit(userMessage) {
             eventBus.publish(AgentEvent.task({
@@ -1102,10 +1106,25 @@ function serverEvents(eventBus, taskId, contextId) {
             // M3: stream tool-call lifecycle + intermediate content so the
             // session TUI can render live per-step progress (not just the
             // final answer). detail is a JSON payload the client parses.
-            if (type === 'tool_call' || type === 'tool_done' || type === 'content' || type === 'workbench_task' || type?.startsWith('user_intervention_')) {
+            if (type === 'tool_call' || type === 'tool_done' || type === 'content' || type === 'content_partial' || type === 'workbench_task' || type?.startsWith('user_intervention_')) {
                 check();
                 let detail = String(ev?.message || ev?.detail || '');
-                try { detail = JSON.stringify(ev?.data ?? {}); } catch { /* not serializable — keep string */ }
+                let data = ev?.data ?? {};
+                if (['content', 'content_partial'].includes(type)) {
+                    // Relays preserve the originating task/message identity and worker attribution.
+                    const eventId = `${taskId}:${++sequence}`;
+                    const ownMessage = !data.message_id;
+                    if (ownMessage) messageId ||= eventId;
+                    data = { ...data, worker_id: data.worker_id || agentId,
+                        source_task_id: data.source_task_id || taskId,
+                        event_id: data.event_id || eventId, message_id: data.message_id || messageId };
+                    if (ownMessage && type === 'content') messageId = undefined;
+                } else if (type === 'tool_call' || type === 'tool_done') {
+                    if (type === 'tool_call' && !data.worker_id) messageId = undefined;
+                    data = { ...data, worker_id: data.worker_id || agentId,
+                        source_task_id: data.source_task_id || taskId };
+                }
+                try { detail = JSON.stringify(data); } catch { /* not serializable — keep string */ }
                 eventBus.publish(AgentEvent.statusUpdate({
                     ...base,
                     status: { state: TaskState.TASK_STATE_WORKING, timestamp: new Date().toISOString(), message: undefined },

@@ -1,7 +1,8 @@
 import { TurnFollowups } from '../core/followups.mjs';
 import { TaskTelemetryLedger, sumTaskUsage } from './task-telemetry.mjs';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { conversationHistory } from './conversation.mjs';
+import { WorkbenchLiveMessages } from './live-messages.mjs';
 import { readRecentRunEvents } from '../factory/run-journal.mjs';
 import { readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { resolveWorkbenchTask } from './task-routing.mjs';
@@ -131,10 +132,10 @@ export function createWorkbenchTuiController({
     let tailer = null;
     let taskLedger = null;
     let recordTaskSnapshot = null;
+    let turnWriter = null;
 
     const emitEvent = (type, data, { agentId = 'main', parentAgentId = null, turnId = activeTurnId } = {}) => {
-        if (!attached) return;
-        emit?.({
+        const event = {
             type,
             data: {
                 ...data,
@@ -142,7 +143,9 @@ export function createWorkbenchTuiController({
                 ...(parentAgentId ? { parent_agent_id: parentAgentId } : {}),
                 ...(turnId ? { turn_id: turnId } : {}),
             },
-        }, { turnId });
+        };
+        turnWriter?.writeBahulamEvent?.(event);
+        if (attached) emit?.(event, { turnId });
     };
 
     const sendTopologyPlan = () => {
@@ -470,6 +473,8 @@ export function createWorkbenchTuiController({
             if (!followupId) session.history?.push({ role: 'user', content: text });
         }
 
+        turnWriter = jsonlWriter;
+        const liveMessages = new WorkbenchLiveMessages({ emit: emitEvent, turnId });
         emitEvent('turn_started', { text }, { turnId });
 
         const orch = agentEntries.get('orchestrator');
@@ -622,12 +627,17 @@ export function createWorkbenchTuiController({
                             observations.push(observation);
                             return;
                         }
+                        if (marker === 'content' || marker === 'content_partial') {
+                            liveMessages.accept(marker, payload);
+                            return;
+                        }
                         const toolName = String(payload.tool || 'tool');
                         const targetId = payload.worker_id || workerId || worker?.id || 'orchestrator';
                         const callId = typeof payload.call_id === 'string' && payload.call_id
                             ? payload.call_id
                             : `${turnId}:${targetId}:${toolName}`;
                         if (marker === 'tool_call') {
+                            liveMessages.toolStarted(payload.worker_id || 'orchestrator');
                             emitToolLifecycle({ phase: 'start', callId, toolName, workerId: targetId, args: payload.args || null });
                             emitEvent('plan', {
                                 items: [
@@ -654,35 +664,19 @@ export function createWorkbenchTuiController({
             turnSucceeded = ok;
             const answer = typeof result === 'object' && result !== null
                 ? String(result.answer ?? '')
-                : (ok ? 'Task completed.' : 'Task was not dispatched.');
+                : (controller.signal.aborted ? 'Workbench task canceled.' : ok ? 'Task completed.' : 'Task was not dispatched.');
             if (result && typeof result === 'object' && result.usage && !turnUsage) {
                 recordUsage(result.usage);
             }
             finalizeTasks();
             const durationMs = Date.now() - started;
 
-            if (session && answer) {
-                session.history?.push({ role: 'assistant', content: answer });
-            }
-            if (jsonlWriter && answer) {
-                jsonlWriter.accumulateContent(answer);
-                if (turnUsage) jsonlWriter.setTurnUsage({
-                    input_tokens: turnUsage.input,
-                    output_tokens: turnUsage.output,
-                }, session?.model || turnUsage.model);
-                jsonlWriter.flushAssistantTurn();
-            }
-
-            emitEvent('content', {
-                text: answer,
-                final_text_hash: createHash('sha256').update(answer).digest('hex'),
-            }, { turnId });
+            liveMessages.finish(answer, worker?.id);
             if (worker && !taskLedger.hasAgent(worker.id)) {
                 if (workerEntry) workerEntry.status = ok ? 'online' : 'failed';
                 emitEvent('agent_finished', {
                     agent_id: worker.id,
                     ok,
-                    report: answer,
                     duration_ms: durationMs,
                 }, { agentId: worker.id, parentAgentId: 'orchestrator', turnId });
             }
@@ -696,6 +690,7 @@ export function createWorkbenchTuiController({
             }
             emitEvent('turn_ended', {
                 ok,
+                ...(liveMessages.workerReply ? { workbench_worker_reply: liveMessages.workerReply.agentId } : {}),
                 summary: ok ? 'Workbench task completed.' : 'Workbench task failed.',
                 duration_ms: durationMs,
                 ...(turnUsage?.cost !== undefined ? { turn_cost_usd: turnUsage.cost } : {}),
@@ -705,10 +700,8 @@ export function createWorkbenchTuiController({
             finalizeTasks();
             const durationMs = Date.now() - started;
             const answer = `Workbench error: ${error.message}`;
-            emitEvent('content', {
-                text: answer,
-                final_text_hash: createHash('sha256').update(answer).digest('hex'),
-            }, { turnId });
+            liveMessages.close();
+            liveMessages.finish(answer);
             if (worker && !taskLedger.hasAgent(worker.id)) {
                 if (workerEntry) workerEntry.status = 'failed';
                 emitEvent('agent_finished', {
@@ -735,6 +728,16 @@ export function createWorkbenchTuiController({
             turnSucceeded = false;
             return { ok: false, answer, nextFollowups: await finishFollowups() };
         } finally {
+            liveMessages.close();
+            const transcript = liveMessages.primaryText();
+            if (transcript) {
+                session.history.push({ role: 'assistant', content: transcript });
+                jsonlWriter?.accumulateContent(transcript);
+            }
+            if (turnUsage) jsonlWriter?.setTurnUsage?.({ input_tokens: turnUsage.input,
+                output_tokens: turnUsage.output }, session?.model || turnUsage.model);
+            jsonlWriter?.flushAssistantTurn();
+            turnWriter = null;
             recordTaskSnapshot = null;
             activeFollowups = null;
             resolveAccepted();

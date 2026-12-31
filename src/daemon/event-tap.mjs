@@ -298,10 +298,12 @@ function project(type, src, identity) {
     }
     case 'text_delta':
     case 'thinking_delta':
-      return { chunk: asText(src.chunk ?? src.text ?? src.message) || '' };
+      return { chunk: asText(src.chunk ?? src.text ?? src.message) || '',
+        ...(src.message_id ? { message_id: src.message_id } : {}) };
     case 'message_end': {
       const text = asText(src.text || src.content) || '';
-      return { text, final_text_hash: createHash('sha256').update(text).digest('hex') };
+      return { text, final_text_hash: createHash('sha256').update(text).digest('hex'),
+        ...(src.message_id ? { message_id: src.message_id } : {}) };
     }
     case 'session_started':
       return { cwd: src.cwd, model: src.model, product: src.product, session_id_from_backend: src.session_id };

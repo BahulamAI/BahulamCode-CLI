@@ -97,7 +97,7 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
             respond({ content: retained ? 'Worker retained its own tool history.' : 'Worker history missing.' }); return;
         }
         if (last.role !== 'tool' && tools.some(tool => tool.function.name === 'RemoteTrigger')) {
-            respond({ tool_calls: [{ id: 'call-child', type: 'function', function: {
+            respond({ content: 'I will ask the worker for evidence.', tool_calls: [{ id: 'call-child', type: 'function', function: {
                 name: 'RemoteTrigger', arguments: JSON.stringify({ endpoint: workerEndpoint, task: firstUser }),
             } }] });
         } else if (last.role === 'tool') respond({ content: 'Orchestrator collected child evidence.' });
@@ -161,8 +161,17 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
     };
     // Ordinary model-created delegation must relay exclusive worker usage and its final lifecycle before stream closure.
     const measured = await run({ task: 'measured-task' });
+    // Public root commentary must arrive before its child/model response completes.
+    assert.ok(measured.events.some(e => e.marker === 'content'
+        && JSON.parse(e.detail).text === 'I will ask the worker for evidence.'
+        && JSON.parse(e.detail).worker_id === 'orchestrator'));
     waiting.get('measured-task')();
     assert.match(await measured.result, /Orchestrator collected child evidence/);
+    const messages = measured.events.filter(e => e.marker === 'content').map(e => JSON.parse(e.detail));
+    assert.ok(messages.some(m => m.text === 'Initial answer.' && m.worker_id === 'repo-worker'), JSON.stringify(messages));
+    assert.ok(messages.some(m => m.text === 'Orchestrator collected child evidence.' && m.worker_id === 'orchestrator'));
+    assert.equal(new Set(messages.map(m => m.event_id)).size, messages.length);
+    assert.ok(messages.every(m => m.message_id && m.source_task_id));
     const ledger = new TaskTelemetryLedger(); ledger.rootTaskId = measured.reference.taskId;
     for (const event of measured.events.filter(e => e.marker === 'workbench_task')) ledger.accept(JSON.parse(event.detail));
     assert.equal(ledger.tasks.size, 2);

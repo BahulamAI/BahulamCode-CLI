@@ -22,6 +22,95 @@ fn event(seq: i64, kind: &str, agent: &str, data: serde_json::Value) -> EventEnv
 }
 
 #[test]
+fn workbench_live_messages_keep_identity_and_worker_attribution_on_resume() {
+    let events = [
+        event(1, "turn_started", "main", json!({"text":"Inspect"})),
+        event(
+            2,
+            "message_end",
+            "main",
+            json!({"text":"Checking.", "message_id":"root:1"}),
+        ),
+        event(
+            3,
+            "text_delta",
+            "worker",
+            json!({"chunk":"Worker ", "message_id":"worker:1"}),
+        ),
+        event(
+            4,
+            "message_end",
+            "main",
+            json!({"text":"Checking.", "message_id":"root:2"}),
+        ),
+        event(
+            5,
+            "message_end",
+            "worker",
+            json!({"text":"Worker evidence.", "message_id":"worker:1"}),
+        ),
+        event(
+            6,
+            "message_end",
+            "main",
+            json!({"text":"Verified.", "message_id":"root:3"}),
+        ),
+        event(7, "turn_ended", "main", json!({"ok":true})),
+    ];
+    for replaying in [false, true] {
+        let mut model = Model::default();
+        if replaying {
+            let items: Vec<_> = events
+                .iter()
+                .map(|e| {
+                    let mut data = e.data.clone();
+                    data["agent_id"] = json!(e.agent_id);
+                    data["turn_id"] = json!(e.turn_id);
+                    // JSONL stores raw SSE events with identity inside data.
+                    json!({"kind":"event", "event":{"type":e.r#type, "data":data}})
+                })
+                .collect();
+            model
+                .apply(&event(
+                    1,
+                    "transcript_snapshot",
+                    "main",
+                    json!({"replace":true, "items":items}),
+                ))
+                .unwrap();
+        } else {
+            for e in &events {
+                model.apply(e).unwrap();
+            }
+        }
+        assert_eq!(
+            model.cards.iter().filter(|c| c.body == "Checking.").count(),
+            2
+        );
+        assert_eq!(
+            model.cards.iter().filter(|c| c.body == "Verified.").count(),
+            1
+        );
+        assert!(
+            model
+                .cards
+                .iter()
+                .find(|c| c.body == "Verified.")
+                .unwrap()
+                .final_reply
+        );
+        let worker = model
+            .cards
+            .iter()
+            .filter(|c| c.body == "Worker evidence.")
+            .collect::<Vec<_>>();
+        assert_eq!(worker.len(), 1);
+        assert_eq!(worker[0].agent, "worker");
+        assert_eq!(worker[0].status, "done");
+    }
+}
+
+#[test]
 fn workbench_task_metrics_stop_online_worker_clock_and_survive_replay() {
     let events = [
         event(

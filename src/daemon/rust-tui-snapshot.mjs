@@ -30,9 +30,24 @@ export function rustResumeItems(users, replay, history) {
     const replies = group.filter(item => item.kind === 'history').map(item => text(item.message.content));
     const prompts = new Set(group.filter(item => item.kind === 'user').map(item => text(item.message.content)));
     const remove = new Set();
+    // Workbench persists complete, identified messages as well as the canonical
+    // assistant transcript. Prefer chronological events only when they reconstruct
+    // that transcript exactly; sparse/older logs still use the saved reply below.
+    const messages = group.filter(item => item.kind === 'event'
+      && ['content', 'message_end'].includes(item.event.event?.type)
+      && item.event.event.data?.message_id && item.event.event.data?.source_agent_id);
+    const texts = messages.filter(item => main(item.event.event)).map(item => text(item.event.event.data.text));
+    const workerReplyId = group.findLast(item => item.kind === 'event'
+      && item.event.event?.type === 'turn_ended')?.event.event.data?.workbench_worker_reply;
+    const workerReply = workerReplyId && messages.findLast(item => item.event.event.data.agent_id === workerReplyId);
+    if (workerReply) texts.push(`Worker ${workerReplyId}:\n${text(workerReply.event.event.data.text)}`);
+    const liveTranscript = texts.join('\n\n');
+    const savedLiveReply = liveTranscript && group.find(item => item.kind === 'history'
+      && text(item.message.content) === liveTranscript);
+    if (savedLiveReply) remove.add(savedLiveReply);
     let run = [], chunks = '';
     const flush = () => {
-      if (chunks && replies.some(reply => reply.startsWith(chunks))) run.forEach(item => remove.add(item));
+      if (!savedLiveReply && chunks && replies.some(reply => reply.startsWith(chunks))) run.forEach(item => remove.add(item));
       run = []; chunks = '';
     };
     for (const item of group) {
@@ -43,7 +58,7 @@ export function rustResumeItems(users, replay, history) {
       } else if (['content', 'message_end', 'turn_started', 'complete', 'turn_ended'].includes(event.type)) flush();
       if (event.type === 'command_result' && /^\/?(?:resume|tui)(?:\s|$)/i.test(data.name || '')) remove.add(item);
       if (event.type === 'turn_started' && prompts.has(text(data.text))) remove.add(item);
-      if (['content', 'message_end'].includes(event.type) && main(event) && replies.some(reply => {
+      if (!savedLiveReply && ['content', 'message_end'].includes(event.type) && main(event) && replies.some(reply => {
         const value = text(data.text ?? data.content);
         const full = value.endsWith('\n[...truncated...]') ? value.slice(0, -'\n[...truncated...]'.length) : value;
         return full && reply.includes(full);

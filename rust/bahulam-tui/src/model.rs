@@ -919,6 +919,7 @@ impl Model {
                             }
                             let agent = historical
                                 .get("agent_id")
+                                .or_else(|| data.get("agent_id"))
                                 .or_else(|| data.get("subagent_id"))
                                 .or_else(|| data.get("sub_agent_run_id"))
                                 .or_else(|| data.get("run_id"))
@@ -928,6 +929,7 @@ impl Model {
                                 .to_owned();
                             let turn = historical
                                 .get("turn_id")
+                                .or_else(|| data.get("turn_id"))
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
                                 .unwrap_or_else(|| "resume-history".into());
@@ -1202,7 +1204,15 @@ impl Model {
             "live"
         };
         let key = format!("{origin}/{turn}/{agent}/{tool_id}");
-        let message_key = format!("{origin}/{turn}/{agent}");
+        let agent_message_key = format!("{origin}/{turn}/{agent}");
+        let message_id = text(data, "message_id");
+        let message_key = if matches!(event.r#type.as_str(), "text_delta" | "message_end")
+            && !message_id.is_empty()
+        {
+            format!("{agent_message_key}/{message_id}")
+        } else {
+            agent_message_key.clone()
+        };
         if let Some(index) = self.tools.get(&key).copied() {
             self.restore_card(index);
         }
@@ -1235,7 +1245,7 @@ impl Model {
                 | "diff"
                 | "artifact_created"
         ) {
-            self.finish_thinking_segment(&message_key);
+            self.finish_thinking_segment(&agent_message_key);
         }
         match kind {
             "session_started" => {
@@ -2266,8 +2276,10 @@ impl Model {
                 if agent == "main" && outcome == "complete" {
                     if let Some(&index) = self
                         .message_segments
-                        .get(&message_key)
-                        .and_then(|items| items.last())
+                        .iter()
+                        .filter(|(key, _)| *key == &message_key || key.starts_with(&prefix))
+                        .filter_map(|(_, items)| items.last())
+                        .max()
                     {
                         // A tool-only ending can have earlier assistant commentary.
                         if !self.cards[index + 1..].iter().any(|card| {

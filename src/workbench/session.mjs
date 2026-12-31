@@ -342,7 +342,9 @@ export async function runWorkbenchSession() {
                 }
                 const ev = feedLiveToolEvent(store, marker, detail, repoName);
                 hooks.onToolEvent?.({ marker, detail, workerId: worker?.id });
-                if (ev?.text) onStatus(`${repoName}: ${ev.text}`);
+                if (ev?.text && !(hooks.onToolEvent && ['content', 'content_partial'].includes(marker))) {
+                    onStatus(`${repoName}: ${ev.text}`);
+                }
             },
             signal,
         });
