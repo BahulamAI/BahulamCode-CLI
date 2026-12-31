@@ -100,7 +100,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, workerIds, operation, dispatchRef, parentTaskId, runId, structured, onTask, onAccepted, onUsage, onToolCalls, onHandoff, onEvent, signal }) {
+async function callA2AAgent({ endpoint, task, contextId, timeoutMs, fireAndForget, delegateTo, workerIds, operation, dispatchRef, parentTaskId, runId, structured, onTask, onAccepted, onUsage, onToolCalls, onHandoff, onEvent, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -161,6 +161,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         client = await factory.createFromUrl(target.origin, target.pathname);
         const messagePayload = Message.fromJSON({
             messageId: randomUUID(),
+            ...(contextId ? { contextId } : {}),
             role: Role.ROLE_USER,
             parts: [{ text: String(task || '') }],
             metadata: {

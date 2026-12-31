@@ -2,6 +2,87 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchTuiController } from '../tui-controller.mjs';
 
+test('automatic delegation accounts for each task once across stream, journal and artifact totals', async () => {
+    const events = []; const persisted = [];
+    const session = { history: [], inputTokens: 100, outputTokens: 20, totalCost: 1 };
+    let turn = 0;
+    const controller = createWorkbenchTuiController({ observeJournal: false, emit: e => events.push(e),
+        workbench: { registry: [{ id: 'orchestrator' }, { id: 'api', kind: 'repository' }, { id: 'docs', kind: 'repository' }],
+            delegate: async (_text, _status, _signal, hooks) => {
+                const root = `root-${++turn}`;
+                hooks.onAccepted({ taskId: root });
+                const snapshot = (taskId, agentId, revision, state, input, cost, start, end) => ({
+                    taskId, agentId, revision, state, runId: root, parentTaskId: taskId === root ? undefined : root,
+                    startedAt: start, updatedAt: end, ...(state === 'working' ? {} : { finishedAt: end }),
+                    usage: { input_tokens: input, output_tokens: input / 10, cost_usd: cost } });
+                const send = data => {
+                    hooks.onToolEvent({ marker: 'workbench_task', detail: JSON.stringify(data) });
+                    controller.handleJournalEvent({ kind: 'task.snapshot', ...data });
+                };
+                send(snapshot(root, 'orchestrator', 1, 'working', 0, 0, 1000, 1000));
+                send(snapshot(`api-${turn}`, 'api', 1, 'working', 10, 0.1, 2000, 2500));
+                send(snapshot(`api-${turn}`, 'api', 2, 'completed', 20, 0.2, 2000, 4000));
+                send(snapshot(`docs-${turn}`, 'docs', 1, 'completed', 30, 0.3, 4000, 7000));
+                send(snapshot(`api-retry-${turn}`, 'api', 1, 'failed', 10, 0.1, 7000, 8000));
+                send(snapshot(root, 'orchestrator', 2, 'completed', 10, 0.1, 1000, 9000));
+                // Stale and unrelated events must not reset the timer or inflate usage.
+                send(snapshot(`api-${turn}`, 'api', 1, 'working', 10, 0.1, 2000, 2500));
+                send({ ...snapshot('unrelated', 'api', 1, 'completed', 9000, 9, 1000, 9000), runId: 'other', parentTaskId: 'other' });
+                hooks.onUsage({ input_tokens: 7000, output_tokens: 700, cost_usd: 70 });
+                return { ok: true, answer: 'Evidence collected', usage: { input_tokens: 7000, cost_usd: 70 } };
+            } } });
+    controller.attach();
+    const jsonlWriter = { ensureSessionId() {}, writeUserTurn() {}, accumulateContent() {}, flushAssistantTurn() {},
+        setTurnUsage: usage => persisted.push(usage) };
+    await controller.runTurn('inspect the system', { session, jsonlWriter });
+    assert.equal(session.inputTokens, 170);
+    assert.equal(session.outputTokens, 27);
+    assert.ok(Math.abs(session.totalCost - 1.7) < 1e-9);
+    assert.equal(persisted[0].input_tokens, 70);
+    const status = id => events.filter(e => e.type === 'agent_status' && e.data.agent_id === id).at(-1).data;
+    assert.equal(status('api').elapsed_ms, 3000);
+    assert.equal(status('api').status, 'failed');
+    assert.equal(status('docs').elapsed_ms, 3000);
+    assert.equal(status('docs').status, 'online');
+    assert.equal(status('orchestrator').elapsed_ms, 8000);
+    assert.equal(events.findLast(e => e.type === 'usage_update').data.per_agent.api.total_tokens, 33);
+    assert.ok(Math.abs(events.findLast(e => e.type === 'turn_ended').data.turn_cost_usd - 0.7) < 1e-9);
+    controller.reapply();
+    assert.equal(status('api').elapsed_ms, 3000);
+    assert.equal(status('api').status, 'failed');
+    await controller.runTurn('inspect again', { session, jsonlWriter });
+    assert.equal(session.inputTokens, 240);
+    assert.equal(events.findLast(e => e.type === 'usage_update').data.per_agent.api.total_tokens, 66);
+    controller.detach();
+});
+
+test('canceling a turn freezes active worker timers and preserves observed usage', async () => {
+    const events = []; const session = { history: [] };
+    const controller = createWorkbenchTuiController({ observeJournal: false, emit: e => events.push(e),
+        workbench: { registry: [{ id: 'orchestrator' }, { id: 'api', kind: 'repository' }],
+            delegate: async (_text, _status, signal, hooks) => {
+                hooks.onAccepted({ taskId: 'root' });
+                for (const [taskId, agentId] of [['root', 'orchestrator'], ['child', 'api']]) {
+                    hooks.onToolEvent({ marker: 'workbench_task', detail: JSON.stringify({ taskId, agentId,
+                        parentTaskId: taskId === 'child' ? 'root' : undefined, runId: 'root', revision: 1, state: 'working',
+                        startedAt: Date.now() - 1000, updatedAt: Date.now(), usage: { input_tokens: 5, cost_usd: 0.1 } }) });
+                }
+                return new Promise(resolve => signal.addEventListener('abort', () => resolve(false), { once: true }));
+            } } });
+    controller.attach();
+    const running = controller.runTurn('inspect', { session });
+    controller.cancelActiveTurn();
+    assert.equal((await running).ok, false);
+    for (const id of ['orchestrator', 'api']) {
+        const final = events.filter(e => e.type === 'agent_status' && e.data.agent_id === id).at(-1).data;
+        assert.equal(final.status, 'cancelled');
+        assert.ok(final.elapsed_ms >= 1000);
+    }
+    assert.equal(session.inputTokens, 10);
+    assert.equal(session.totalCost, 0.2);
+    controller.detach();
+});
+
 test('an untargeted turn does not announce or finish the first worker before the orchestrator chooses', async () => {
     const events = [];
     const worker = { id: 'portal', project_hash: 'p', kind: 'repository' };

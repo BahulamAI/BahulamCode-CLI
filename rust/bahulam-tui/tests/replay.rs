@@ -22,6 +22,71 @@ fn event(seq: i64, kind: &str, agent: &str, data: serde_json::Value) -> EventEnv
 }
 
 #[test]
+fn workbench_task_metrics_stop_online_worker_clock_and_survive_replay() {
+    let events = [
+        event(
+            1,
+            "turn_started",
+            "main",
+            json!({"text":"Inspect repositories"}),
+        ),
+        event(2, "agent_spawned", "worker", json!({"type":"api"})),
+        event(
+            3,
+            "agent_status",
+            "worker",
+            json!({"status":"working","elapsed_ms":1000}),
+        ),
+        event(
+            4,
+            "agent_status",
+            "worker",
+            json!({"status":"online","elapsed_ms":67405,
+            "input_tokens":200,"output_tokens":20,"cost_usd":0.01}),
+        ),
+        event(
+            5,
+            "usage_update",
+            "main",
+            json!({"input_tokens":300,"output_tokens":30,"cost_usd":0.02,
+            "per_agent":{"worker":{"input_tokens":200,"output_tokens":20,"cost_usd":0.01}}}),
+        ),
+        event(
+            6,
+            "turn_ended",
+            "main",
+            json!({"ok":true,"duration_ms":90000}),
+        ),
+    ];
+    for replaying in [false, true] {
+        let mut model = Model::default();
+        if replaying {
+            let items: Vec<_> = events
+                .iter()
+                .map(|e| json!({"kind":"event","event":e}))
+                .collect();
+            model
+                .apply(&event(
+                    1,
+                    "transcript_snapshot",
+                    "main",
+                    json!({"replace":true,"items":items}),
+                ))
+                .unwrap();
+        } else {
+            for e in &events {
+                model.apply(e).unwrap();
+            }
+        }
+        let worker = model.agents.iter().find(|a| a.id == "worker").unwrap();
+        assert_eq!(worker.elapsed(), Some(67405.0));
+        assert!(worker.started_at.is_none());
+        assert_eq!(worker.tokens, Some(220));
+        assert_eq!(worker.cost, Some(0.01));
+    }
+}
+
+#[test]
 fn masked_free_text_interactions_never_render_the_entered_value() {
     let secret = "nvapi-secret-test-value";
     let mut model = Model::default();

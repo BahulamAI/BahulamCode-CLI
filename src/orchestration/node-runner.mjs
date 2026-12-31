@@ -97,6 +97,7 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     extraToolSchemas,
     toolAllowlist,
     onModelUsage: ctx.onModelUsage,
+    onHistory: ctx.onAgentHistory,
     directMaxOutputTokens: ctx.directMaxOutputTokens,
     interventionSource: ctx.interventionSource,
     signal: options.signal,
@@ -109,7 +110,7 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     cwd: ctx.cwd || process.cwd(),
     project_resources: ctx.workbenchContext?.coordinator ? [] : (ctx.toolExecutor.getProjectResources?.() || []),
     workbench_context: ctx.workbenchContext,
-  }), { node, runId: options.runId });
+  }, ctx.agentHistory), { node, runId: options.runId });
 }
 
 // A job node runs a process instead of an LLM. It blocks its graph edge

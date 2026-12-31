@@ -9,6 +9,8 @@ import { runA2AServer } from '../src/a2a/serve.mjs';
 import { ensureWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
 import { RemoteTriggerTool, sendA2AIntervention } from '../src/tools/remote-trigger.mjs';
 import { TaskControl } from '../src/a2a/task-control.mjs';
+import { TaskTelemetryLedger } from '../src/workbench/task-telemetry.mjs';
+import { encodeWorkbenchTurn } from '../src/workbench/conversation.mjs';
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
@@ -68,8 +70,32 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
         const firstUser = messages.find(m => m.role === 'user')?.content || '';
         const respond = message => {
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }] }));
+            res.end(JSON.stringify({ choices: [{ finish_reason: message.tool_calls ? 'tool_calls' : 'stop', message }],
+                usage: { prompt_tokens: 10, completion_tokens: 2, cost: 0.001 } }));
         };
+        const current = messages.findLast(m => m.role === 'user' && typeof m.content === 'string')?.content;
+        if (current === 'history-propose') {
+            respond({ content: 'A: implement plugins. B: implement API routes.' }); return;
+        }
+        if (current === 'do A and B' || current === 'continue both') {
+            if (!messages.some(m => m.role === 'assistant' && String(m.content).includes('A: implement plugins'))) {
+                respond({ content: 'Missing the A/B plan.' }); return;
+            }
+            if (last.role === 'tool') { respond({ content: 'Completed A and B with worker evidence.' }); return; }
+            respond({ tool_calls: [{ id: 'history-child', type: 'function', function: { name: 'RemoteTrigger',
+                arguments: JSON.stringify({ endpoint: workerEndpoint, task: current === 'do A and B' ? 'worker-history-first' : 'worker-history-next' }) } }] });
+            return;
+        }
+        if (current === 'worker-history-first') {
+            if (last.role === 'tool') { respond({ content: 'Read the worker evidence.' }); return; }
+            respond({ tool_calls: [{ id: 'history-read', type: 'function', function: { name: 'read_file',
+                arguments: JSON.stringify({ path: 'continuity.txt' }) } }] });
+            return;
+        }
+        if (current === 'worker-history-next') {
+            const retained = messages.some(m => m.role === 'tool' && String(m.content).includes('retained-worker-evidence'));
+            respond({ content: retained ? 'Worker retained its own tool history.' : 'Worker history missing.' }); return;
+        }
         if (last.role !== 'tool' && tools.some(tool => tool.function.name === 'RemoteTrigger')) {
             respond({ tool_calls: [{ id: 'call-child', type: 'function', function: {
                 name: 'RemoteTrigger', arguments: JSON.stringify({ endpoint: workerEndpoint, task: firstUser }),
@@ -87,6 +113,7 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
     for (const slug of ['orchestrator', 'worker']) {
         const root = path.join(home, slug);
         await fs.mkdir(path.join(root, '.bahulam', 'agents'), { recursive: true });
+        await fs.writeFile(path.join(root, 'continuity.txt'), 'retained-worker-evidence');
         await fs.writeFile(path.join(root, '.bahulam', 'agents', slug + '.json'), JSON.stringify({
             name: slug, prompt: 'Follow the task and additional user instructions.',
             tools: slug === 'orchestrator' ? ['RemoteTrigger'] : ['read_file'], max_iterations: 5,
@@ -103,6 +130,28 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
     workerEndpoint = entries[1].agent_card_url;
     const endpoint = entries[0].agent_card_url;
     const send = input => RemoteTriggerTool.call({ endpoint, protocol: 'a2a', timeout: 10000, ...input });
+    const turn = (instruction, sessionId = 'conversation-one', extra = {}) => send({
+        task: encodeWorkbenchTurn(instruction, { sessionId, ...extra }),
+    });
+    assert.match(await turn('history-propose'), /A: implement plugins/);
+    assert.match(await turn('do A and B'), /Completed A and B/);
+    // Recreate both runtimes: conversation continuity must not depend on process memory.
+    for (const server of servers.slice(1)) await close(server);
+    // Let the HTTP client's pooled sockets observe the old listeners closing before rebinding.
+    await delay(30);
+    for (const entry of entries) {
+        process.chdir(path.join(home, entry.agent_slug));
+        servers.push(await runA2AServer({ agent: entry.agent_slug, port: entry.port, local: true, emit() {} }));
+    }
+    assert.match(await turn('continue both'), /Completed A and B/);
+    assert.ok(prompts.some(messages => messages.some(m => m.role === 'tool'
+        && String(m.content).includes('Worker retained its own tool history.'))));
+    assert.match(await turn('do A and B', 'conversation-two'), /Missing the A\/B plan/);
+    assert.match(await turn('do A and B', 'conversation-one', { reset: true }), /Missing the A\/B plan/);
+    // A resumed pre-fix transcript bootstraps a new orchestrator conversation.
+    assert.match(await turn('do A and B', 'resumed', { history: [
+        { role: 'assistant', content: 'A: implement plugins. B: implement API routes.' },
+    ] }), /Completed A and B/);
     const run = async ({ task, targeted = false, timeout = 10000 }) => {
         const abort = new AbortController(); let reference; const events = [];
         const result = send({ task, signal: abort.signal, timeout, ...(targeted ? { delegateTo: 'repo-worker' } : {}),
@@ -110,6 +159,18 @@ test('real A2A: live follow-up reaches a running worker; Esc and timeout cancel 
         await until(() => reference && waiting.has(task));
         return { abort, reference, result, events };
     };
+    // Ordinary model-created delegation must relay exclusive worker usage and its final lifecycle before stream closure.
+    const measured = await run({ task: 'measured-task' });
+    waiting.get('measured-task')();
+    assert.match(await measured.result, /Orchestrator collected child evidence/);
+    const ledger = new TaskTelemetryLedger(); ledger.rootTaskId = measured.reference.taskId;
+    for (const event of measured.events.filter(e => e.marker === 'workbench_task')) ledger.accept(JSON.parse(event.detail));
+    assert.equal(ledger.tasks.size, 2);
+    assert.ok([...ledger.tasks.values()].every(task => task.state === 'completed'));
+    assert.deepEqual(ledger.usage(), { input_tokens: 30, output_tokens: 6, total_tokens: 36, cost_usd: 0.003,
+        model: [...ledger.tasks.values()].find(task => task.usage.model)?.usage.model });
+    assert.equal(ledger.agents().find(row => row.agentId === 'repo-worker').input_tokens, 10);
+    assert.ok(ledger.agents().find(row => row.agentId === 'repo-worker').elapsed_ms > 0);
     const first = await run({ task: 'first-task', targeted: true });
     const route = `${new URL(endpoint).origin}/_bahulam/tasks/${first.reference.taskId}/interventions`;
     assert.equal((await fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);

@@ -27,6 +27,8 @@ import { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } from './prompt-revi
 import { rustTuiAvailable } from '../daemon/rust-tui-host.mjs';
 import { selectSessionRegistry } from './session-scope.mjs';
 import { resolveWorkbenchTask } from './task-routing.mjs';
+import { TaskTelemetryLedger } from './task-telemetry.mjs';
+import { encodeWorkbenchTurn } from './conversation.mjs';
 import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
 
 export function shouldUseRustWorkbenchTui({
@@ -277,6 +279,7 @@ export async function runWorkbenchSession() {
             let toolCalls = 0;
             try {
                 result = await runWorkbenchReviewPrompt(trimmed, {
+                    conversation: hooks.conversation,
                     signal,
                     workerIds: registry.filter(row => row.kind === 'repository').map(row => row.id),
                     onUsage: value => { usage = value; hooks.onUsage?.(value); },
@@ -296,8 +299,10 @@ export async function runWorkbenchSession() {
             return { ok: false, answer: routed.error };
         }
         const { worker, task, repoName } = routed;
+        const instruction = encodeWorkbenchTurn(task, hooks.conversation);
         onStatus(worker ? `${repoName}: delegating via orchestrator…` : 'Orchestrator: selecting registered workers…');
         let lastUsage = null;
+        const telemetry = new TaskTelemetryLedger();
         let lastToolCalls = 0;
         let dispatchRef;
         if (readWorkstationConfig().control_plane?.enabled === true) {
@@ -305,7 +310,7 @@ export async function runWorkbenchSession() {
                 const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
                 dispatchRef = await createManagedDispatch({
                     agentId: orchestrator.id ?? 'orchestrator',
-                    instruction: task,
+                    instruction,
                     workerId: worker?.id,
                 });
             } catch (error) {
@@ -317,18 +322,24 @@ export async function runWorkbenchSession() {
         }
         const result = await RemoteTriggerTool.call({
             endpoint: orchestrator.agent_card_url,
-            task,
+            task: instruction,
+            contextId: hooks.conversation?.sessionId,
             protocol: 'a2a',
             delegateTo: worker?.id,
             workerIds: registry.filter(row => row.kind === 'repository').map(row => row.id),
-            onAccepted: hooks.onAccepted,
+            onAccepted: task => { telemetry.rootTaskId = task.taskId; hooks.onAccepted?.(task); },
             dispatchRef,
             onUsage: (usage) => {
-                lastUsage = usage;
-                hooks.onUsage?.(usage);
+                lastUsage = telemetry.tasks.size ? telemetry.usage() : usage;
+                hooks.onUsage?.(lastUsage);
             },
             onToolCalls: (count) => { lastToolCalls = count; },
             onEvent: ({ marker, detail }) => {
+                if (marker === 'workbench_task') {
+                    try {
+                        if (telemetry.accept(typeof detail === 'string' ? JSON.parse(detail) : detail)) lastUsage = telemetry.usage();
+                    } catch { /* malformed telemetry must not interrupt a task */ }
+                }
                 const ev = feedLiveToolEvent(store, marker, detail, repoName);
                 hooks.onToolEvent?.({ marker, detail, workerId: worker?.id });
                 if (ev?.text) onStatus(`${repoName}: ${ev.text}`);

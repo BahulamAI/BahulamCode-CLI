@@ -1,4 +1,5 @@
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
+import { encodeWorkbenchTurn } from './conversation.mjs';
 import { readWorkbenchRegistry, RemoteTriggerTool } from '../tools/remote-trigger.mjs';
 
 export function isWorkbenchReviewPrompt(prompt) {
@@ -9,7 +10,8 @@ export function isWorkbenchReviewPrompt(prompt) {
         || (text.match(/\brepo(?:sitory)?\b/gi)?.length ?? 0) >= 2;
 }
 
-export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onToolCalls, workerIds } = {}) {
+export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onToolCalls, workerIds, conversation } = {}) {
+    const instruction = encodeWorkbenchTurn(prompt, conversation);
     const managed = readWorkstationConfig().control_plane?.enabled === true;
     const row = readWorkbenchRegistry().find(agent => agent.id === 'orchestrator');
     const endpoint = row?.routes?.[managed ? 'managed' : 'local'] || row?.agent_card_url;
@@ -17,10 +19,10 @@ export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onTool
     let dispatchRef;
     if (managed) {
         const { createManagedDispatch } = await import('../a2a/control-plane-client.mjs');
-        dispatchRef = await createManagedDispatch({ agentId: row.id, instruction: prompt, operation: 'review-prompt' });
+        dispatchRef = await createManagedDispatch({ agentId: row.id, instruction, operation: 'review-prompt' });
     }
     const output = await RemoteTriggerTool.call({
-        endpoint, task: prompt, protocol: 'a2a', operation: 'review-prompt', dispatchRef, signal, onUsage, onToolCalls, workerIds,
+        endpoint, task: instruction, contextId: conversation?.sessionId, protocol: 'a2a', operation: 'review-prompt', dispatchRef, signal, onUsage, onToolCalls, workerIds,
     });
     const ok = output.startsWith('A2A task ') && output.includes(' (completed):\n');
     if (!ok) return { ok: false, output, answer: output };

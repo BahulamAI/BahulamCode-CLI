@@ -158,6 +158,7 @@ export class LocalAgent {
         evidenceOnly = false,
         summarizerModel = null,
         onModelUsage = null,
+        onHistory = null,
         directMaxOutputTokens = null,
         interventionSource = null,
         signal,
@@ -188,6 +189,7 @@ export class LocalAgent {
         this.extraToolSchemas = Array.isArray(extraToolSchemas) ? extraToolSchemas : [];
         this.toolAllowlist = (toolAllowlist instanceof Set && toolAllowlist.size) ? toolAllowlist : null;
         this.onModelUsage = onModelUsage;
+        this.onHistory = onHistory;
         this.directMaxOutputTokens = directMaxOutputTokens;
         this.interventionSource = interventionSource;
         this.summarizerModel = summarizerModel
@@ -205,8 +207,15 @@ export class LocalAgent {
 
     async *execute(instruction, context = {}, priorHistory = []) {
         this._executing = true;
+        this._turnHistory = null;
         try { yield* this._executeTurn(instruction, context, priorHistory); }
-        finally { this._executing = false; }
+        finally {
+            this._executing = false;
+            // A2A hosts persist the exact same provider-shaped messages and compaction
+            // checkpoints as Code. The regular REPL retains its existing history owner.
+            if (this._turnHistory && this.onHistory) await this.onHistory(this._turnHistory);
+            this._turnHistory = null;
+        }
     }
 
     async *_executeTurn(instruction, context, priorHistory) {
@@ -262,6 +271,7 @@ export class LocalAgent {
         const messages = Array.isArray(priorHistory)
             ? priorHistory.map(message => ({ ...message }))
             : [];
+        this._turnHistory = messages;
         if (pinnedContext) {
             messages.push({ role: 'user', content: formatV2Evidence(pinnedContext) });
         }
@@ -343,6 +353,8 @@ export class LocalAgent {
                 applyReduction(reduction);
                 yield { type: 'summarize', data: reduction.event };
             }
+            // Checkpoint before the next model request, including delivered steering and compaction.
+            if (this.onHistory) await this.onHistory(messages);
             if (this._cancelled || this.signal?.aborted) {
                 yield { type: 'cancelled', data: { reason: 'User cancelled' } };
                 return;
@@ -479,6 +491,7 @@ export class LocalAgent {
                     });
                 }
             }
+            if (this.onHistory) await this.onHistory(messages);
 
             if ((!hasToolUse || stopReason === 'end_turn') && this._pendingInterventions.length === 0 && !this.interventionSource?.hasPending()) {
                 this._executing = false; // A submission during the complete yield belongs to the next turn.

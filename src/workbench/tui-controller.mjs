@@ -1,5 +1,7 @@
 import { TurnFollowups } from '../core/followups.mjs';
-import { createHash } from 'node:crypto';
+import { TaskTelemetryLedger, sumTaskUsage } from './task-telemetry.mjs';
+import { createHash, randomUUID } from 'node:crypto';
+import { conversationHistory } from './conversation.mjs';
 import { readRecentRunEvents } from '../factory/run-journal.mjs';
 import { readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { resolveWorkbenchTask } from './task-routing.mjs';
@@ -118,6 +120,7 @@ export function createWorkbenchTuiController({
     const agentEntries = new Map();
     const activeToolCalls = new Map();
     const perAgentUsage = new Map();
+    const fallbackSession = { id: randomUUID(), history: [] };
     let attached = false;
     let processing = false;
     let activeTurnId = null;
@@ -126,6 +129,8 @@ export function createWorkbenchTuiController({
     let activeFollowups = null;
     let turnNumber = 0;
     let tailer = null;
+    let taskLedger = null;
+    let recordTaskSnapshot = null;
 
     const emitEvent = (type, data, { agentId = 'main', parentAgentId = null, turnId = activeTurnId } = {}) => {
         if (!attached) return;
@@ -152,7 +157,7 @@ export function createWorkbenchTuiController({
             ? {
                 ...existing,
                 ...described,
-                status: existing.status === 'working' ? 'working' : described.health,
+                status: existing.taskMetrics ? existing.status : existing.status === 'working' ? 'working' : described.health,
                 skills: card ? described.skills : existing.skills,
                 health: card ? described.health : existing.health,
             }
@@ -169,7 +174,7 @@ export function createWorkbenchTuiController({
             }
             emitEvent('agent_status', {
                 agent_id: merged.id,
-                status: merged.status === 'working' ? 'working' : (merged.health === 'offline' ? 'offline' : 'online'),
+                status: merged.taskMetrics ? merged.status : merged.status === 'working' ? 'working' : (merged.health === 'offline' ? 'offline' : 'online'),
                 type: merged.label,
                 task: merged.summary,
             }, { agentId: merged.id, parentAgentId: merged.parentId, turnId: null });
@@ -225,7 +230,7 @@ export function createWorkbenchTuiController({
                 { repo: current.root ? { root: current.root, name: current.label } : null, card, mode },
             );
             current.summary = updated.summary;
-            if (current.status !== 'working') {
+            if (current.status !== 'working' && !current.taskMetrics) {
                 current.status = card.ok ? 'online' : 'offline';
                 emitEvent('agent_status', {
                     agent_id: current.id,
@@ -279,9 +284,16 @@ export function createWorkbenchTuiController({
         if (!attached || !event || typeof event !== 'object') return;
         const kind = event.kind;
         const agentId = event.agentId;
+        if (kind === 'task.snapshot') {
+            recordTaskSnapshot?.(event);
+            return;
+        }
+        // Shared workers can serve other sessions. Never attribute their journal activity to this turn.
+        if (event.taskId && (!processing || !taskLedger?.rootTaskId
+            || (event.taskId !== taskLedger.rootTaskId && !taskLedger.tasks.has(event.taskId)))) return;
         if (kind === 'agent.online' && agentId) {
             const entry = agentEntries.get(agentId);
-            if (entry && entry.status !== 'working') {
+            if (entry && entry.status !== 'working' && !entry.taskMetrics) {
                 entry.health = 'online';
                 entry.status = 'online';
                 emitEvent('agent_status', { agent_id: agentId, status: 'online', task: entry.summary }, { agentId, parentAgentId: entry.parentId, turnId: null });
@@ -294,7 +306,7 @@ export function createWorkbenchTuiController({
             const targetEntry = targetId ? agentEntries.get(targetId) : null;
             const targetLabel = targetEntry?.label || targetId || 'worker';
             const orch = agentEntries.get('orchestrator');
-            if (orch) {
+            if (orch && !taskLedger?.hasAgent('orchestrator')) {
                 orch.status = 'working';
                 emitEvent('agent_status', {
                     agent_id: 'orchestrator',
@@ -302,7 +314,7 @@ export function createWorkbenchTuiController({
                     task: `Handoff → ${targetLabel}`,
                 }, { agentId: 'orchestrator', parentAgentId: 'main' });
             }
-            if (targetEntry) {
+            if (targetEntry && !taskLedger?.hasAgent(targetEntry.id)) {
                 targetEntry.status = 'working';
                 emitEvent('agent_status', {
                     agent_id: targetEntry.id,
@@ -324,7 +336,7 @@ export function createWorkbenchTuiController({
             const targetId = event.targetWorkerId;
             const targetEntry = targetId ? agentEntries.get(targetId) : null;
             const targetLabel = targetEntry?.label || targetId || 'worker';
-            if (targetEntry && !processing) {
+            if (targetEntry && !processing && !taskLedger?.hasAgent(targetEntry.id)) {
                 targetEntry.status = ok ? 'online' : 'failed';
                 emitEvent('agent_status', {
                     agent_id: targetEntry.id,
@@ -385,14 +397,18 @@ export function createWorkbenchTuiController({
         if (!attached) return;
         emitEvent('session_info', { cwd, product: 'workbench' }, { turnId: null });
         for (const entry of agentEntries.values()) {
+            const liveMetrics = taskLedger?.agents().find(row => row.agentId === entry.id);
             emitEvent('agent_spawned', {
                 agent_id: entry.id,
                 type: entry.label,
                 task: entry.summary,
             }, { agentId: entry.id, parentAgentId: entry.parentId, turnId: null });
             emitEvent('agent_status', {
+                ...entry.taskMetrics,
+                ...(liveMetrics ? { elapsed_ms: liveMetrics.elapsed_ms } : {}),
+                ...perAgentUsage.get(entry.id),
                 agent_id: entry.id,
-                status: entry.status === 'working' ? 'working' : (entry.health === 'offline' ? 'offline' : 'online'),
+                status: entry.taskMetrics ? entry.status : entry.status === 'working' ? 'working' : (entry.health === 'offline' ? 'offline' : 'online'),
                 type: entry.label,
                 task: entry.summary,
             }, { agentId: entry.id, parentAgentId: entry.parentId, turnId: null });
@@ -429,21 +445,25 @@ export function createWorkbenchTuiController({
     };
 
     const runTurn = async (text, { session = null, jsonlWriter = null, sendSessionState = null, followupId = null } = {}) => {
+        session ||= fallbackSession;
+        session.history ||= [];
         processing = true;
         const turnId = `workbench_turn_${++turnNumber}`;
         activeTurnId = turnId;
-        const target = text.match(/^@(\S+)\s+[\s\S]+$/)?.[1];
         const { worker = null, repoName } = resolveWorkbenchTask(text, { repos, workersByHash, workersByName });
         activeWorkerId = worker?.id ?? null;
         const workerEntry = activeWorkerId ? agentEntries.get(activeWorkerId) : null;
         const workerLabel = workerEntry?.label || repoName || activeWorkerId || 'worker';
-        const taskPreview = (target ? text.replace(/^@\S+\s+/, '') : text).slice(0, 72);
 
         if (jsonlWriter) {
             jsonlWriter.ensureSessionId();
             if (session && !session.id) session.id = jsonlWriter.sessionId;
             if (!followupId) jsonlWriter.writeUserTurn(text);
         }
+        const priorHistory = conversationHistory(session?.history || [], { excludeInterventionId: followupId });
+        if (session && !session.id) session.id = randomUUID();
+        const conversation = { sessionId: session.id,
+            history: priorHistory, reset: priorHistory.length === 0 };
         if (session) {
             session.turns = (session.turns || 0) + 1;
             session.lastTask = text;
@@ -462,15 +482,6 @@ export function createWorkbenchTuiController({
                 elapsed_ms: 0,
             }, { agentId: 'orchestrator', parentAgentId: 'main', turnId });
         }
-        if (worker) {
-            if (workerEntry) workerEntry.status = 'working';
-            emitEvent('agent_status', {
-                agent_id: worker.id,
-                status: 'working',
-                task: taskPreview || workerEntry?.summary || '',
-                elapsed_ms: 0,
-            }, { agentId: worker.id, parentAgentId: 'orchestrator', turnId });
-        }
         emitEvent('plan', {
             items: [
                 `[done] Dispatch (${modeLabel})`,
@@ -483,6 +494,11 @@ export function createWorkbenchTuiController({
         activeController = controller;
         const started = Date.now();
         let turnUsage = null;
+        taskLedger = new TaskTelemetryLedger();
+        const usageBaseline = { input_tokens: session?.inputTokens || 0, output_tokens: session?.outputTokens || 0,
+            ...(session?.totalCost !== undefined ? { cost_usd: session.totalCost } : {}) };
+        const agentUsageBaseline = new Map(perAgentUsage);
+        const pendingSnapshots = [];
         let acceptedTask = null;
         let resolveAccepted;
         const accepted = new Promise(resolve => { resolveAccepted = resolve; });
@@ -521,43 +537,59 @@ export function createWorkbenchTuiController({
             return nextFollowups;
         };
 
-        const recordUsage = (rawUsage) => {
+        const recordUsage = (rawUsage, agentUsage = null) => {
+            // Artifact totals can include descendants. Once task snapshots exist, only their exclusive usage is summed.
+            if (!agentUsage && taskLedger.tasks.size) return;
             const parsed = normalizeWorkbenchUsage(rawUsage);
             if (!parsed) return;
             turnUsage = parsed;
+            const canonicalUsage = { input_tokens: parsed.input, output_tokens: parsed.output,
+                ...(parsed.cost !== undefined ? { cost_usd: parsed.cost } : {}), ...(parsed.model ? { model: parsed.model } : {}) };
+            const cumulative = sumTaskUsage([usageBaseline, canonicalUsage]);
             if (session) {
-                session.inputTokens = (session.inputTokens || 0) + parsed.input;
-                session.outputTokens = (session.outputTokens || 0) + parsed.output;
-                if (parsed.cost !== undefined) session.totalCost = (session.totalCost || 0) + parsed.cost;
+                session.inputTokens = cumulative.input_tokens;
+                session.outputTokens = cumulative.output_tokens;
+                if (cumulative.cost_usd !== undefined) session.totalCost = cumulative.cost_usd;
                 if (parsed.model) session.model = parsed.model;
             }
             const perAgent = {};
-            if (worker?.id) {
-                const prev = perAgentUsage.get(worker.id) || { input: 0, output: 0, total: 0, cost: 0, hasCost: false };
-                prev.input += parsed.input;
-                prev.output += parsed.output;
-                prev.total += parsed.total;
-                if (parsed.cost !== undefined) {
-                    prev.cost += parsed.cost;
-                    prev.hasCost = true;
-                }
-                perAgentUsage.set(worker.id, prev);
-                perAgent[worker.id] = {
-                    input_tokens: prev.input,
-                    output_tokens: prev.output,
-                    total_tokens: prev.total,
-                    ...(prev.hasCost ? { cost_usd: prev.cost } : {}),
-                };
+            for (const row of agentUsage || (worker?.id ? [{ agentId: worker.id, ...canonicalUsage }] : [])) {
+                const total = sumTaskUsage([agentUsageBaseline.get(row.agentId), row]);
+                perAgentUsage.set(row.agentId, total);
+                perAgent[row.agentId] = total;
             }
             emitEvent('usage_update', {
-                input_tokens: session?.inputTokens ?? parsed.input,
-                output_tokens: session?.outputTokens ?? parsed.output,
-                total_tokens: (session?.inputTokens ?? parsed.input) + (session?.outputTokens ?? parsed.output),
-                ...(session?.totalCost !== undefined ? { cost_usd: session.totalCost } : (parsed.cost !== undefined ? { cost_usd: parsed.cost } : {})),
+                ...cumulative,
                 ...(parsed.model ? { model: parsed.model } : {}),
                 ...(Object.keys(perAgent).length ? { per_agent: perAgent } : {}),
             }, { agentId: 'main', turnId });
             sendSessionState?.();
+        };
+
+        const renderTasks = () => {
+            const agents = taskLedger.agents();
+            for (const { agentId, status, elapsed_ms, ...usage } of agents) {
+                const entry = agentEntries.get(agentId);
+                if (!entry) continue;
+                entry.status = status;
+                entry.taskMetrics = { status, elapsed_ms, ...usage };
+                emitEvent('agent_status', { ...entry.taskMetrics, task: entry.summary },
+                    { agentId, parentAgentId: entry.parentId, turnId });
+            }
+            if (agents.length) recordUsage(taskLedger.usage(), agents);
+        };
+        recordTaskSnapshot = snapshot => {
+            if (!agentEntries.has(snapshot?.agentId)) return;
+            if (!taskLedger.rootTaskId) {
+                pendingSnapshots.push(snapshot);
+                if (pendingSnapshots.length > 256) pendingSnapshots.shift();
+                return;
+            }
+            if (taskLedger.accept(snapshot)) renderTasks();
+        };
+        const finalizeTasks = () => {
+            taskLedger.close(controller.signal.aborted ? 'canceled' : 'unconfirmed');
+            renderTasks();
         };
 
         try {
@@ -571,9 +603,19 @@ export function createWorkbenchTuiController({
                 },
                 controller.signal,
                 {
-                    onAccepted: task => { acceptedTask = task; resolveAccepted(); },
+                    conversation,
+                    onAccepted: task => {
+                        acceptedTask = task;
+                        taskLedger.rootTaskId = task.taskId;
+                        for (const snapshot of pendingSnapshots.splice(0)) recordTaskSnapshot(snapshot);
+                        resolveAccepted();
+                    },
                     onToolEvent: ({ marker, detail, workerId }) => {
                         const payload = parseDetail(detail);
+                        if (marker === 'workbench_task') {
+                            recordTaskSnapshot(payload);
+                            return;
+                        }
                         if (marker?.startsWith('user_intervention_')) {
                             const observation = followups.observe({ type: marker, data: payload });
                             observation.catch(() => {});
@@ -616,6 +658,7 @@ export function createWorkbenchTuiController({
             if (result && typeof result === 'object' && result.usage && !turnUsage) {
                 recordUsage(result.usage);
             }
+            finalizeTasks();
             const durationMs = Date.now() - started;
 
             if (session && answer) {
@@ -634,7 +677,7 @@ export function createWorkbenchTuiController({
                 text: answer,
                 final_text_hash: createHash('sha256').update(answer).digest('hex'),
             }, { turnId });
-            if (worker) {
+            if (worker && !taskLedger.hasAgent(worker.id)) {
                 if (workerEntry) workerEntry.status = ok ? 'online' : 'failed';
                 emitEvent('agent_finished', {
                     agent_id: worker.id,
@@ -643,7 +686,7 @@ export function createWorkbenchTuiController({
                     duration_ms: durationMs,
                 }, { agentId: worker.id, parentAgentId: 'orchestrator', turnId });
             }
-            if (orch) {
+            if (orch && !taskLedger.hasAgent('orchestrator')) {
                 orch.status = 'online';
                 emitEvent('agent_status', {
                     agent_id: 'orchestrator',
@@ -659,13 +702,14 @@ export function createWorkbenchTuiController({
             }, { turnId });
             return { ok, answer, nextFollowups: await finishFollowups() };
         } catch (error) {
+            finalizeTasks();
             const durationMs = Date.now() - started;
             const answer = `Workbench error: ${error.message}`;
             emitEvent('content', {
                 text: answer,
                 final_text_hash: createHash('sha256').update(answer).digest('hex'),
             }, { turnId });
-            if (worker) {
+            if (worker && !taskLedger.hasAgent(worker.id)) {
                 if (workerEntry) workerEntry.status = 'failed';
                 emitEvent('agent_finished', {
                     agent_id: worker.id,
@@ -674,7 +718,7 @@ export function createWorkbenchTuiController({
                     duration_ms: durationMs,
                 }, { agentId: worker.id, parentAgentId: 'orchestrator', turnId });
             }
-            if (orch) {
+            if (orch && !taskLedger.hasAgent('orchestrator')) {
                 orch.status = 'online';
                 emitEvent('agent_status', {
                     agent_id: 'orchestrator',
@@ -686,10 +730,12 @@ export function createWorkbenchTuiController({
                 ok: false,
                 summary: error.message,
                 duration_ms: durationMs,
+                ...(turnUsage?.cost !== undefined ? { turn_cost_usd: turnUsage.cost } : {}),
             }, { turnId });
             turnSucceeded = false;
             return { ok: false, answer, nextFollowups: await finishFollowups() };
         } finally {
+            recordTaskSnapshot = null;
             activeFollowups = null;
             resolveAccepted();
             processing = false;
