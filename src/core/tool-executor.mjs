@@ -1129,6 +1129,72 @@ export function createToolExecutor({
             return result;
         },
 
+        // Shared Code profile bridges to built-in occRegistry tools so LocalAgent
+        // and profile-inheriting Workbench workers have working local handlers.
+        MultiEdit: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('MultiEdit', args, { ...options, cwd: await commandCwd(args) });
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            const ok = !/^(?:Validation error|Error):/i.test(text);
+            if (ok && Array.isArray(args.edits)) {
+                for (const edit of args.edits) {
+                    if (edit?.file_path) updateProjectIndex(edit.file_path, { contentChanged: true });
+                }
+            }
+            return { success: ok, output: text, _tool: 'MultiEdit' };
+        },
+
+        NotebookEdit: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('NotebookEdit', args, { ...options, cwd: await commandCwd(args) });
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            const ok = !/^(?:Validation error|Error):/i.test(text);
+            if (ok && args.notebook_path) updateProjectIndex(args.notebook_path, { contentChanged: true });
+            return { success: ok, output: text, _tool: 'NotebookEdit' };
+        },
+
+        WebFetch: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('WebFetch', args, options);
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'WebFetch' };
+        },
+
+        WebSearch: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('WebSearch', args, options);
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'WebSearch' };
+        },
+
+        LSP: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('LSP', args, { ...options, cwd: await commandCwd(args) });
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'LSP' };
+        },
+
+        EnterWorktree: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('EnterWorktree', args, { ...options, cwd: await commandCwd(args) });
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'EnterWorktree' };
+        },
+
+        ExitWorktree: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('ExitWorktree', args, { ...options, cwd: await commandCwd(args) });
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'ExitWorktree' };
+        },
+
+        ReadMcpResource: async (args = {}, options = {}) => {
+            throwIfAborted(options.signal);
+            const result = await occRegistry.call('ReadMcpResource', args, options);
+            const text = typeof result === 'string' ? result : JSON.stringify(result);
+            return { success: !/^(?:Validation error|Error):/i.test(text), output: text, _tool: 'ReadMcpResource' };
+        },
+
         // Reserved meta-tool adapter. Cloud backends may implement Delegate
         // natively; local callbacks use this to route through the exact same
         // registry + dispatch funnel as /run and workflows.

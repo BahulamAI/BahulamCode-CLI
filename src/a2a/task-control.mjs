@@ -1,5 +1,3 @@
-export const A2A_TASK_TIMEOUT_MS = 300_000;
-
 /** One execution's authenticated input mailbox and owned child-task tree. */
 export class TaskControl {
     constructor({ signal, emit, steerChild, orchestrator = false }) {

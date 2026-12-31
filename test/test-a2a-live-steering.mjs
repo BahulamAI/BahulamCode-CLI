@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runA2AServer } from '../src/a2a/serve.mjs';
 import { ensureWorkbenchPeerToken } from '../src/factory/peer-auth.mjs';
 import { RemoteTriggerTool, sendA2AIntervention } from '../src/tools/remote-trigger.mjs';
-import { A2A_TASK_TIMEOUT_MS, TaskControl } from '../src/a2a/task-control.mjs';
+import { TaskControl } from '../src/a2a/task-control.mjs';
 
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 const close = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
@@ -18,7 +18,6 @@ const until = async predicate => {
 };
 
 test('task mailboxes isolate targets, deduplicate, reject conflicting IDs, and cancel only owned children', async () => {
-    assert.equal(A2A_TASK_TIMEOUT_MS, 300000);
     const abort = new AbortController();
     const received = []; const canceled = []; const emitted = [];
     const control = new TaskControl({ signal: abort.signal, orchestrator: true,

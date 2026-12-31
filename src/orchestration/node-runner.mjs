@@ -1,4 +1,5 @@
 import { instructionContext } from '../core/context-envelope.mjs';
+import { resolveAgentTools } from '../core/code-profile.mjs';
 import { loadProjectContext } from '../core/project-context-loader.mjs';
 import { LocalAgent } from '../core/local-agent.mjs';
 import { backgroundTasks } from '../core/background-tasks.mjs';
@@ -68,13 +69,17 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
   const extraToolSchemas = (ctx.toolExecutor?.listPluginToolSchemas?.() || [])
     .filter(schema => declaredTools.has(schema.canonical_name || schema.name));
 
-  // Canonical allowlist for the model-offered tool set: only offer built-in
-  // tools the scoped executor actually permits (canonical names), so the
-  // model never sees a tool it can't call. RemoteTrigger (plugin-schema path)
-  // continues to be offered via extraToolSchemas and is not affected here.
-  const toolAllowlist = new Set(
-    (Array.isArray(effectiveAgent.tools) ? effectiveAgent.tools : []).map(canonicalToolName).filter(Boolean),
-  );
+  // Allowlist for the model-offered tool set: include exact schema names (so
+  // PascalCase tools like MultiEdit/TodoWrite/LSP match) plus canonical aliases
+  // (e.g. run_command -> shell). read_file alone still never offers read_files.
+  const toolAllowlist = new Set();
+  for (const raw of Array.isArray(effectiveAgent.tools) ? effectiveAgent.tools : []) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    toolAllowlist.add(trimmed);
+    const canonical = canonicalToolName(trimmed);
+    if (canonical) toolAllowlist.add(canonical);
+  }
 
   const localAgent = new LocalAgent({
     apiKey: useGateway ? null : apiKey,
@@ -217,10 +222,11 @@ function selectSubstrate(ctx, options) {
   return typeof ctx.sessionSubstrate === 'function' && ctx.auth?.token ? 'session' : 'direct';
 }
 
-// node.tools, when present, narrows the agent's own allowlist (intersection).
+// Expand declared shared Code profile (if any) and intersect with node.tools when present.
 function withEffectiveTools(node, agent) {
-  const agentTools = Array.isArray(agent.tools) ? agent.tools : [];
-  if (!Array.isArray(node.tools) || !node.tools.length) return agent;
+  const agentTools = resolveAgentTools(agent);
+  const resolved = agentTools === agent.tools ? agent : { ...agent, tools: agentTools };
+  if (!Array.isArray(node.tools) || !node.tools.length) return resolved;
   const narrowed = new Set(node.tools);
-  return { ...agent, tools: agentTools.filter(tool => narrowed.has(tool)) };
+  return { ...resolved, tools: agentTools.filter(tool => narrowed.has(tool)) };
 }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findPlatformVars, parseEnvFile } from './env.mjs';
 import { bahulamHome, projectHash } from '../core/paths.mjs';
+import { CODE_PROFILE_ID, CODE_READONLY_PROFILE_ID } from '../core/code-profile.mjs';
 import { createRunJournal } from './run-journal.mjs';
 import {
     loadAgentRegistry, writeAgentRegistry, upsertRegistryRow, emitRegistryRows,
@@ -16,12 +17,14 @@ const GENERATED_AGENT_FILES = {
         name: 'worker',
         description: 'Handles bounded tasks in this repository and returns evidence.',
         role: 'coding',
+        profile: CODE_PROFILE_ID,
+        access: 'read-write',
         capabilities: ['repository.inspect', 'repository.change'],
-        tools: ['read_file', 'search_code', 'list_files', 'write_file', 'run_command', 'RemoteTrigger'],
+        tools: ['RemoteTrigger'],
         can_delegate: true,
         prompt: [
             'You are the Bahulam agent for this repository.',
-            'Follow the repository AGENTS.md and task scope. Use your configured project subagents for bounded investigations when useful.',
+            'Follow the repository AGENTS.md and task scope. Use your shared Code tools to inspect, edit, and verify changes within this repository.',
             'For tasks owned by another repository, use RemoteTrigger with protocol="a2a" and only that repository agent’s registered agent_card_url.',
             'Return a concise result with file references, evidence, and any checks performed. State clearly when no changes were made.',
         ].join('\n'),
@@ -30,8 +33,10 @@ const GENERATED_AGENT_FILES = {
         name: 'repo-explorer',
         description: 'Read-only repository investigator used by the repository agent.',
         role: 'researcher',
+        profile: CODE_READONLY_PROFILE_ID,
+        access: 'read-only',
         capabilities: ['repository.inspect'],
-        tools: ['read_file', 'search_code', 'list_files'],
+        tools: [],
         can_delegate: false,
         prompt: [
             'Investigate the assigned question using read-only repository tools.',

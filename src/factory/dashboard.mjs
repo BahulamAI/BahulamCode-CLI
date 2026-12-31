@@ -5,6 +5,7 @@ import { bahulamHome } from '../core/paths.mjs';
 import { readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
 import { readRecentRunEvents, readWorkbenchRunState } from './run-journal.mjs';
 import { readWorkbenchPeerToken } from './peer-auth.mjs';
+import { resolveAgentTools } from '../core/code-profile.mjs';
 import { SkillsLoader } from '../skills/loader.mjs';
 import { loadSettings } from '../config/settings.mjs';
 import { PluginRegistry } from '../plugins/registry.mjs';
@@ -49,7 +50,13 @@ async function profile(file) {
     try {
         const data = JSON.parse(await readFile(file, 'utf8'));
         const strings = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
-        return { name: data.name, role: data.role, tools: strings(data.tools), capabilities: strings(data.capabilities) };
+        return {
+            name: data.name,
+            role: data.role,
+            ...(data.profile ? { profile: data.profile } : {}),
+            tools: resolveAgentTools(data),
+            capabilities: strings(data.capabilities),
+        };
     } catch { return null; }
 }
 

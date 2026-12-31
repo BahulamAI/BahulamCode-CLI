@@ -24,7 +24,7 @@ import { BahulamAuth } from '../auth/bahulam-auth.mjs';
 import { resolveGatewayUrl } from '../core/backend-url.mjs';
 import { LocalAgent } from '../core/local-agent.mjs';
 import { resolveWorkerScope, scopedWorkerForEndpoint } from '../workbench/session-scope.mjs';
-import { TaskControl, A2A_TASK_TIMEOUT_MS } from './task-control.mjs';
+import { TaskControl } from './task-control.mjs';
 import { readWorkbenchRegistry, RemoteTriggerTool, sendA2AIntervention } from '../tools/remote-trigger.mjs';
 import { matchesWorkbenchPeerToken, readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
 import { runSandboxCommand, SessionSandboxManager } from '../factory/sandbox-execution.mjs';
@@ -285,8 +285,16 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 trace(ok ? 'task.completed' : 'task.failed', { reason: ok ? undefined : failureKind || 'execution_failed', hasArtifact: Boolean(artifactId), artifactId });
             };
 
-            const deadline = setTimeout(() => signal.abort(), Math.min(A2A_TASK_TIMEOUT_MS,
-                compiled ? compiled.spec.limits.timeout_seconds * 1000 : A2A_TASK_TIMEOUT_MS));
+            const compiledTimeoutMs = compiled?.spec?.limits?.timeout_seconds > 0
+                ? compiled.spec.limits.timeout_seconds * 1000
+                : null;
+            const deadline = compiledTimeoutMs ? setTimeout(() => signal.abort(), compiledTimeoutMs) : null;
+            // Keep long-running A2A SSE streams alive past Node's default 300s undici bodyTimeout.
+            const heartbeat = setInterval(() => {
+                if (signal.signal.aborted) return;
+                try { events.heartbeat(); } catch { /* stream closed */ }
+            }, 25_000);
+            heartbeat.unref?.();
             try {
                 // A long-lived local worker must pick up login/logout changes
                 // between tasks, without mutating credentials of in-flight tasks.
@@ -677,6 +685,7 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
                 activeTasks.delete(taskId);
                 inFlight = Math.max(0, inFlight - 1);
                 if (deadline) clearTimeout(deadline);
+                clearInterval(heartbeat);
             }
         },
         async cancelTask(taskId) {
@@ -786,6 +795,11 @@ export async function runA2AServer({ agent, workflow, port = 8777, host = '127.0
     let server;
     return new Promise((resolve, reject) => {
         server = app.listen(port, host, async () => {
+            // Disable Node's default 300s HTTP request/socket timeouts for long-running A2A streams.
+            server.requestTimeout = 0;
+            server.timeout = 0;
+            server.keepAliveTimeout = 65_000;
+            server.headersTimeout = 66_000;
             if (managed) {
                 try {
                     const identity = await managed.register();
@@ -1081,6 +1095,13 @@ function serverEvents(eventBus, taskId, contextId) {
                     },
                 },
                 metadata: undefined,
+            }));
+        },
+        heartbeat() {
+            eventBus.publish(AgentEvent.statusUpdate({
+                ...base,
+                status: { state: TaskState.TASK_STATE_WORKING, timestamp: new Date().toISOString(), message: undefined },
+                metadata: { marker: 'heartbeat' },
             }));
         },
         cancel() {

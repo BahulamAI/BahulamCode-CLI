@@ -186,9 +186,16 @@ function normalizeAgent(data) {
         name: data.name || metadata.name || 'unnamed',
         description: data.description || metadata.description || '',
         role: data.role || metadata.role || 'specialist',
+        profile: typeof data.profile === 'string' && data.profile.trim()
+            ? data.profile.trim()
+            : (typeof metadata.profile === 'string' && metadata.profile.trim() ? metadata.profile.trim() : null),
+        access: typeof data.access === 'string' && data.access.trim()
+            ? data.access.trim()
+            : (typeof metadata.access === 'string' && metadata.access.trim() ? metadata.access.trim() : null),
         model: data.model || agent.model || null,
         models: data.models && typeof data.models === 'object' ? data.models : {},
         tools: Array.isArray(data.tools) ? data.tools : Array.isArray(config?.tools) ? config.tools : [],
+        tools_deny: Array.isArray(data.tools_deny) ? data.tools_deny : (Array.isArray(config?.tools_deny) ? config.tools_deny : []),
         aliases: Array.isArray(data.aliases) ? data.aliases : Array.isArray(metadata.aliases) ? metadata.aliases : [],
         capabilities: Array.isArray(data.capabilities) ? data.capabilities : Array.isArray(metadata.capabilities) ? metadata.capabilities : [],
         domains: Array.isArray(data.domains) ? data.domains : Array.isArray(metadata.domains) ? metadata.domains : [],

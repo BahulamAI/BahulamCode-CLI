@@ -11,6 +11,7 @@
  */
 
 import { c } from './ansi.mjs';
+import { resolveAgentTools } from '../core/code-profile.mjs';
 import { BahulamStreamClient } from '../core/stream-client.mjs';
 import { runShellInSandbox, runReadInSandbox, runListInSandbox, runSearchInSandbox } from '../sandbox/shell-sandbox-adapter.mjs';
 
@@ -145,7 +146,7 @@ function normalizeScopedArgs(toolName, args = {}, { projectRoot = null } = {}) {
 }
 
 export function createScopedToolExecutor(baseExecutor, agent, { projectRoot = null, sandbox = undefined } = {}) {
-  const tools = Array.isArray(agent.tools) ? agent.tools : [];
+  const tools = resolveAgentTools(agent);
   const allowed = new Set(tools.map(canonicalToolName).filter(Boolean));
   if (!allowed.size && !sandbox) return baseExecutor;
 

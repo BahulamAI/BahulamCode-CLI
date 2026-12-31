@@ -11,7 +11,6 @@ import { bahulamHome } from '../core/paths.mjs';
 import { readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
 import { loadAgentRegistry } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
-import { A2A_TASK_TIMEOUT_MS } from '../a2a/task-control.mjs';
 
 export const RemoteTriggerTool = {
     name: 'RemoteTrigger',
@@ -29,7 +28,7 @@ export const RemoteTriggerTool = {
             },
             timeout: {
                 type: 'number',
-                description: 'Timeout in milliseconds (default: 300000)',
+                description: 'Optional timeout in milliseconds (no default timeout for A2A tasks)',
             },
             async: {
                 type: 'boolean',
@@ -56,7 +55,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ ...input, endpoint, timeoutMs: input.timeout || A2A_TASK_TIMEOUT_MS, fireAndForget: input.async });
+            return callA2AAgent({ ...input, endpoint, timeoutMs: input.timeout || null, fireAndForget: input.async });
         }
 
         try {
@@ -117,7 +116,9 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
     const abort = () => controller.abort();
     if (signal?.aborted) abort();
     else signal?.addEventListener('abort', abort, { once: true });
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? setTimeout(() => controller.abort(), timeoutMs)
+        : null;
     const messageId = randomUUID();
     const toAgent = registeredSlugFor(target, 'worker');
     const fromAgent = 'orchestrator';
@@ -246,7 +247,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         }
         return `A2A error: ${signal?.aborted ? 'canceled' : err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
     } finally {
-        clearTimeout(timeout);
+        if (timeout) clearTimeout(timeout);
         signal?.removeEventListener('abort', abort);
     }
 }
