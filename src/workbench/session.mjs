@@ -18,13 +18,27 @@ import { EventBus } from '../events/index.mjs';
 import { createInteractiveApp, attachBus, renderView, formatUsageMeter } from '../tui/index.mjs';
 import { createStore, apply } from '../tui/lib/store.mjs';
 import { KIND } from '../tui/lib/events.mjs';
-import { RemoteTriggerTool, readWorkbenchRegistry } from '../tools/remote-trigger.mjs';
+import { RemoteTriggerTool, readWorkbenchRegistry, sendA2AIntervention } from '../tools/remote-trigger.mjs';
 import { readWorkstationConfig } from '../factory/workstation-config.mjs';
 import { orchestratorAgentPort } from '../factory/workbench-routes.mjs';
 import { runDiscovery, teardownWorkbenchAgents } from './discover.mjs';
 import { createWorkbenchScreen, canUseWorkbenchScreen } from './screen.mjs';
 import { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } from './prompt-review.mjs';
+import { rustTuiAvailable } from '../daemon/rust-tui-host.mjs';
+import { selectSessionRegistry } from './session-scope.mjs';
+import { resolveWorkbenchTask } from './task-routing.mjs';
 import { VIEW_HELP_LINES } from '../tui/lib/view-labels.mjs';
+
+export function shouldUseRustWorkbenchTui({
+    stdin = process.stdin,
+    stdout = process.stdout,
+    env = process.env,
+    available = rustTuiAvailable,
+} = {}) {
+    if (!stdin.isTTY || !stdout.isTTY) return false;
+    const requested = env.BAHULAM_TUI;
+    return requested === 'rust' || (!requested && available());
+}
 
 const VIEW_ORDER = ['0', '1', '2', '3', '4', '5', '6', '7', '8'];
 
@@ -194,8 +208,8 @@ export async function runWorkbenchSession() {
 
     let app = null;
     let unsub = null;
-    const rustRequested = process.env.BAHULAM_TUI === 'rust';
-    if (interactive && !rustRequested && canUseWorkbenchScreen()) {
+    const useRustTui = shouldUseRustWorkbenchTui();
+    if (interactive && !useRustTui && canUseWorkbenchScreen()) {
         app = await createInteractiveApp({ store, stdout: process.stdout, stderr: process.stderr, stdin: process.stdin });
         if (app.mode === 'ink') {
             unsub = attachBus(bus, (event) => { try { app.feed(event); } catch { /* ignore */ } });
@@ -224,7 +238,7 @@ export async function runWorkbenchSession() {
     }
 
     // ── 3. Resolve orchestrator + worker→repo mapping from the registry ──────
-    const registry = readWorkbenchRegistry();
+    const registry = selectSessionRegistry(repos, readWorkbenchRegistry());
     const mode = readWorkstationConfig().control_plane?.enabled === true ? 'managed' : 'local';
     const orchestrator = registry.find((r) => r.id === 'orchestrator' && r.agent_card_url)
         ?? { agent_card_url: `http://127.0.0.1:${orchestratorAgentPort(mode)}/.well-known/agent-card.json` };
@@ -239,6 +253,11 @@ export async function runWorkbenchSession() {
         const worker = workersByHash.get(repo.hash);
         if (worker) workersByName.set(repo.name, worker);
     }
+    for (const row of registry) {
+        if (row.compiled_worker?.definition_id && !workersByName.has(row.compiled_worker.definition_id)) {
+            workersByName.set(row.compiled_worker.definition_id, row);
+        }
+    }
 
     const primaryWorker = repos[0] ? workersByHash.get(repos[0].hash) : null;
     if (!primaryWorker) {
@@ -250,7 +269,7 @@ export async function runWorkbenchSession() {
     // ── 4. Feed registry rows into the store so V2 Topology has agents ──────
     feedRegEvents(store, registry, repos);
 
-    const delegate = async (trimmed, onStatus = () => {}, signal = null) => {
+    const delegate = async (trimmed, onStatus = () => {}, signal = null, hooks = {}) => {
         if (isWorkbenchReviewPrompt(trimmed)) {
             onStatus('Planning multi-repo review via the Workbench orchestrator…');
             let result;
@@ -258,7 +277,10 @@ export async function runWorkbenchSession() {
             let toolCalls = 0;
             try {
                 result = await runWorkbenchReviewPrompt(trimmed, {
-                    signal, onUsage: value => { usage = value; }, onToolCalls: count => { toolCalls = count; },
+                    signal,
+                    workerIds: registry.filter(row => row.kind === 'repository').map(row => row.id),
+                    onUsage: value => { usage = value; hooks.onUsage?.(value); },
+                    onToolCalls: count => { toolCalls = count; },
                 });
             } catch (error) {
                 result = { ok: false, answer: error.message };
@@ -266,24 +288,15 @@ export async function runWorkbenchSession() {
             if (signal?.aborted) return false;
             applyTurn(store, { task: trimmed, answer: result.answer, repoName: 'Multi-repo review',
                 terminalReason: result.ok ? 'success' : 'fail', runId: result.runId, usage, toolCalls });
-            return { ok: result.ok, answer: result.answer, repoName: 'Multi-repo review' };
+            return { ok: result.ok, answer: result.answer, repoName: 'Multi-repo review', usage };
         }
-        let worker = primaryWorker;
-        let task = trimmed;
-        const targeted = trimmed.match(/^@(\S+)\s+([\s\S]+)$/);
-        if (targeted) {
-            const match = workersByName.get(targeted[1]) ?? workersByHash.get(targeted[1]);
-            if (!match) {
-                const answer = `Unknown repo "${targeted[1]}" — known: ${[...workersByName.keys()].join(', ') || '(none)'}`;
-                onStatus(answer);
-                return { ok: false, answer };
-            }
-            worker = match;
-            task = targeted[2].trim();
+        const routed = resolveWorkbenchTask(trimmed, { repos, workersByName, workersByHash });
+        if (routed.error) {
+            onStatus(routed.error);
+            return { ok: false, answer: routed.error };
         }
-
-        const repoName = repos.find((r) => r.hash === worker.project_hash)?.name ?? worker.id;
-        onStatus(`${repoName}: delegating via orchestrator…`);
+        const { worker, task, repoName } = routed;
+        onStatus(worker ? `${repoName}: delegating via orchestrator…` : 'Orchestrator: selecting registered workers…');
         let lastUsage = null;
         let lastToolCalls = 0;
         let dispatchRef;
@@ -293,7 +306,7 @@ export async function runWorkbenchSession() {
                 dispatchRef = await createManagedDispatch({
                     agentId: orchestrator.id ?? 'orchestrator',
                     instruction: task,
-                    workerId: worker.id,
+                    workerId: worker?.id,
                 });
             } catch (error) {
                 const answer = `Control Plane dispatch failed: ${error.message}`;
@@ -306,12 +319,18 @@ export async function runWorkbenchSession() {
             endpoint: orchestrator.agent_card_url,
             task,
             protocol: 'a2a',
-            delegateTo: worker.id,
+            delegateTo: worker?.id,
+            workerIds: registry.filter(row => row.kind === 'repository').map(row => row.id),
+            onAccepted: hooks.onAccepted,
             dispatchRef,
-            onUsage: (usage) => { lastUsage = usage; },
+            onUsage: (usage) => {
+                lastUsage = usage;
+                hooks.onUsage?.(usage);
+            },
             onToolCalls: (count) => { lastToolCalls = count; },
             onEvent: ({ marker, detail }) => {
                 const ev = feedLiveToolEvent(store, marker, detail, repoName);
+                hooks.onToolEvent?.({ marker, detail, workerId: worker?.id });
                 if (ev?.text) onStatus(`${repoName}: ${ev.text}`);
             },
             signal,
@@ -321,21 +340,44 @@ export async function runWorkbenchSession() {
         const failed = raw.startsWith('A2A error') || raw.startsWith('Remote error') || raw.startsWith('Remote trigger error');
         const answer = failed ? raw : extractAnswer(result);
         applyTurn(store, { task, answer, repoName, terminalReason: failed ? 'fail' : 'success', usage: lastUsage, toolCalls: lastToolCalls });
-        return { ok: !failed, answer, repoName };
+        return { ok: !failed, answer, repoName, usage: lastUsage };
     };
 
-    if (rustRequested && interactive) {
-        const { createRustWorkbenchScreen } = await import('./rust-screen.mjs');
-        const rustScreen = createRustWorkbenchScreen({ onMessage: delegate, repos, workersByHash, workersByName, cwd });
-        if (rustScreen) {
-            try {
-                await rustScreen.done;
-            } finally {
-                rustScreen.dispose();
-                await teardownWorkbenchAgents(agents);
-            }
-            return 0;
+    if (useRustTui) {
+        if (!rustTuiAvailable()) {
+            await teardownWorkbenchAgents(agents);
+            throw new Error('BAHULAM_TUI=rust was requested, but the Rust TUI binary is unavailable. Run npm run tui:build.');
         }
+        let tornDown = false;
+        const onClose = async () => {
+            if (tornDown) return;
+            tornDown = true;
+            await teardownWorkbenchAgents(agents);
+        };
+        const { startTerminalRepl } = await import('../terminal/repl.mjs');
+        try {
+            await startTerminalRepl({
+                workbench: {
+                    delegate,
+                    sendIntervention: request => {
+                        if (mode === 'managed') return { status: 'queued_next_turn' };
+                        return sendA2AIntervention({ ...request, endpoint: orchestrator.agent_card_url });
+                    },
+                    repos,
+                    workersByHash,
+                    workersByName,
+                    registry,
+                    sessionWorkerIds: registry.filter(row => row.kind === 'repository').map(row => row.id),
+                    mode,
+                    orchestrator,
+                    cwd,
+                    onClose,
+                },
+            });
+        } finally {
+            await onClose();
+        }
+        return 0;
     }
 
     // Ink owns stdin and the alternate screen for the entire interactive session.

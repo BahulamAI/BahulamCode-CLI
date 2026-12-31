@@ -217,6 +217,9 @@ export async function startWorkbenchAgents(repos, {
     log = () => {},
     bus = null,
     probe = probeAgentCard,
+    sandboxCompose = null,
+    spawnProcess = spawnServeProcess,
+    assertPortsAvailable = assertAgentPortsAvailable,
 } = {}) {
     const mode = extraArgs.includes('--control-plane') ? 'managed' : 'local';
     orchestratorPort ??= orchestratorAgentPort(mode, { env });
@@ -261,15 +264,16 @@ export async function startWorkbenchAgents(repos, {
 
     // Only claim ports for agents that are missing. This lets the full-screen
     // Workbench session reuse the servers started by `workbench init`.
-    await assertAgentPortsAvailable(spawnTargets.map(target => target.port), host);
+    await assertPortsAvailable(spawnTargets.map(target => target.port), host);
     const spawned = new Map();
     for (const target of spawnTargets) {
-        const proc = spawnServeProcess({
+        const proc = spawnProcess({
             agent: target.slug,
             port: target.port,
             host,
             cwd: target.slug === 'orchestrator' ? spawnCwd : target.repoRow.root,
-            args: target.slug === 'orchestrator' ? extraArgs : [...extraArgs, '--sandbox-compose', path.join(target.repoRow.root, 'docker-compose.yml')],
+            args: target.slug === 'worker' && sandboxCompose
+                ? [...extraArgs, '--sandbox-compose', sandboxCompose] : [...extraArgs],
             env,
             log,
         });
@@ -411,6 +415,12 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
     // Step 3: publish the configured roots before managed processes register.
     let agents;
     try {
+        const sandbox = workstationConfig.sandbox;
+        if (['compose', 'existing'].includes(sandbox?.mode) && !sandbox.compose_dir) {
+            throw new Error('Configured sandbox execution requires sandbox.compose_dir for Workbench discovery.');
+        }
+        const sandboxCompose = sandbox?.mode !== 'disabled' && sandbox?.compose_dir
+            ? path.join(sandbox.compose_dir, 'docker-compose.yml') : null;
         const registry = activateWorkbenchRoutes(loadAgentRegistry(), mode);
         writeAgentRegistry(registry);
         if (managed) {
@@ -420,6 +430,7 @@ export async function runDiscovery(cwd, { bus = null, quiet = false } = {}) {
         // Step 4: spawn agents + probe.
         agents = await startWorkbenchAgents(repos, {
             bus,
+            sandboxCompose,
             extraArgs: ['--local', ...(managed ? ['--control-plane'] : [])],
         });
     } catch (error) {

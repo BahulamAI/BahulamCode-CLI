@@ -131,6 +131,7 @@ import { session, orbitRef, sessionMgrRef, runtime } from './repl-state.mjs';
 import { safeCwd } from './repl-utils.mjs';
 import * as rqueue from '../ui/render-queue.mjs';
 import { isWorkbenchReviewPrompt, runWorkbenchReviewPrompt } from '../workbench/prompt-review.mjs';
+import { createWorkbenchTuiController } from '../workbench/tui-controller.mjs';
 import { watchState } from './watch-state.mjs';
 import {
   appendContent,
@@ -2341,6 +2342,7 @@ function rustTuiChoose(title, options, message = '', preferences = {}) {
 }
 
 let rustSnapshotGeneration = 0;
+let _activeWorkbenchController = null;
 async function sendRustTranscriptSnapshot(mode = 'current') {
   if (!_rustTuiActive || !_rustTuiHost) return;
   const sessionId = session.id || _rustTuiEnsureSessionId?.();
@@ -2363,6 +2365,7 @@ async function sendRustTranscriptSnapshot(mode = 'current') {
     await _rustTuiHost.send({ v: 2, seq: 1, ts: new Date().toISOString(), type: 'transcript_snapshot', session_id: sessionId,
       agent_id: 'main', data: { mode: modeLabel, cwd: safeCwd(), model: session.model || '', replace: offset === 0, items: restored } });
   }
+  _activeWorkbenchController?.reapply();
   sendRustSessionState();
 }
 
@@ -2421,8 +2424,10 @@ function sendRustSessionState({ includeUsage = true } = {}) {
   const sessionId = session.id || _rustTuiEnsureSessionId?.();
   if (!sessionId) return;
   if (!session.id) session.id = sessionId;
+  const wbModeLabel = _activeWorkbenchController?.modeLabel || '';
+  const wbPermMode = _activeWorkbenchController?.mode || '';
   _rustTuiHost.send({ v: 2, seq: 1, ts: new Date().toISOString(), type: 'session_state', session_id: sessionId,
-    agent_id: 'main', data: { cwd: safeCwd(), model: session.model || '', model_mode: session.modelMode || '', model_route: session.routePreference || (session.isByok ? 'byok' : 'platform'), git_branch: _probeGitBranch(safeCwd()) || '', permission_mode: ctxRustPermissionMode(), ...(includeUsage ? {usage: rustSessionUsage(session)} : {}), active_background_jobs: backgroundTasks.list().filter(job => job.status === 'running').length } });
+    agent_id: 'main', data: { cwd: safeCwd(), model: session.model || '', model_mode: session.modelMode || wbModeLabel, model_route: session.routePreference || (session.isByok ? 'byok' : (wbModeLabel ? '' : 'platform')), git_branch: _probeGitBranch(safeCwd()) || '', permission_mode: wbPermMode || ctxRustPermissionMode(), ...(includeUsage ? {usage: rustSessionUsage(session)} : {}), active_background_jobs: backgroundTasks.list().filter(job => job.status === 'running').length } });
 }
 
 function renderEvent(event) {
@@ -4201,6 +4206,15 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
         }
       }
 
+      if (ctx.workbenchController) {
+        await ctx.workbenchController.probeAllAgents();
+        process.stderr.write(`\n  ${c.bold('Workbench A2A')}\n`);
+        process.stderr.write(`  ${c.dim('─'.repeat(44))}\n`);
+        for (const line of ctx.workbenchController.formatAgentsReport().split('\n')) {
+          process.stderr.write(`  ${line}\n`);
+        }
+      }
+
       process.stderr.write('\n');
       return;
     }
@@ -4229,6 +4243,15 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
       if (projectLayer?.error) {
         process.stderr.write(`\n  ${c.yellow('Project config error:')} ${projectLayer.error}\n`);
       }
+      if (ctx.workbenchController) {
+        await ctx.workbenchController.probeAllAgents();
+        process.stderr.write(`\n  ${c.bold('Workbench A2A')}\n`);
+        process.stderr.write(`  ${c.dim('─'.repeat(44))}\n`);
+        for (const line of ctx.workbenchController.formatAgentsReport().split('\n')) {
+          process.stderr.write(`  ${line}\n`);
+        }
+      }
+
       process.stderr.write('\n');
       return;
     }
@@ -4405,6 +4428,15 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
       for (const line of String(session.lastReasoning).split('\n')) {
         process.stderr.write(`  ${c.dim(line)}\n`);
       }
+      if (ctx.workbenchController) {
+        await ctx.workbenchController.probeAllAgents();
+        process.stderr.write(`\n  ${c.bold('Workbench A2A')}\n`);
+        process.stderr.write(`  ${c.dim('─'.repeat(44))}\n`);
+        for (const line of ctx.workbenchController.formatAgentsReport().split('\n')) {
+          process.stderr.write(`  ${line}\n`);
+        }
+      }
+
       process.stderr.write('\n');
       return;
     }
@@ -4827,7 +4859,41 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
 
     case '/agents':
     case '/subagents':
+      if (ctx.workbenchController && !rest.trim()) {
+        process.stderr.write(`\n${ctx.workbenchController.formatAgentsReport()}\n\n`);
+        return;
+      }
       await handleAgentsCommand(rest, ctx);
+      return;
+
+    case '/logs':
+      if (!ctx.workbenchController) {
+        process.stderr.write(`  ${c.dim('/logs is available in Workbench mode (`bahulam workbench`).')}\n`);
+        return;
+      }
+      process.stderr.write(`\n${ctx.workbenchController.formatRecentLogs(rest)}\n\n`);
+      return;
+
+    case '/refresh':
+      if (!ctx.workbenchController) {
+        process.stderr.write(`  ${c.dim('/refresh is available in Workbench mode (`bahulam workbench`).')}\n`);
+        return;
+      }
+      process.stderr.write(`\n${await ctx.workbenchController.refresh()}\n\n`);
+      return;
+
+    case '/sync':
+      if (!ctx.workbenchController) {
+        process.stderr.write(`  ${c.dim('/sync is available in Workbench mode (`bahulam workbench`).')}\n`);
+        return;
+      }
+      try {
+        const { syncConfiguredWorkbench } = await import('../a2a/workbench-registration.mjs');
+        const receipt = await syncConfiguredWorkbench();
+        process.stderr.write(`  ${c.green('✓')} Control Plane synced ${receipt.rootIds?.length ?? 0} Workbench root(s) (workbench ${receipt.workbenchId || 'ok'}).\n`);
+      } catch (error) {
+        process.stderr.write(`  ${c.red('✗')} Workbench sync failed: ${error.message}\n`);
+      }
       return;
 
     case '/skills':
@@ -4864,6 +4930,8 @@ async function handleCommand(input, ctx, writeAuto = text => process.stderr.writ
 
     case '/exit':
     case '/quit':
+      ctx.workbenchController?.detach();
+      await ctx.workbench?.onClose?.();
       if (isInputDockMounted()) unmountInputDock();
       process.stderr.write(`\n  ${c.brand('Goodbye!')}\n\n`);
       process.exit(0);
@@ -4925,13 +4993,19 @@ async function fetchUser(ctx) {
 // ── Main REPL ──
 // Cache CWD at startup so safeCwd() has a fallback if the dir gets deleted
 
-export async function startTerminalRepl() {
+export async function startTerminalRepl({ workbench = null } = {}) {
+  // Workbench owns agent lifetime and awaits this function before teardown.
+  // Keep that owner alive until readline has completed session cleanup.
+  let resolveWorkbenchClosed;
+  const workbenchClosed = workbench
+    ? new Promise(resolve => { resolveWorkbenchClosed = resolve; })
+    : null;
   const requestedView = process.env.BAHULAM_TUI;
   const startInRust = process.stdin.isTTY && process.stdout.isTTY && (requestedView === 'rust' || (!requestedView && rustTuiAvailable()));
   if (startInRust) process.env.BAHULAM_DAEMON_EVENTLOG = '1';
   safeCwd(); // prime the cache in repl-utils.mjs for later recovery
 
-  const cliArgs = parseArgs(process.argv.slice(2));
+  const cliArgs = workbench ? {} : parseArgs(process.argv.slice(2));
   if (cliArgs.keyFromEnv && cliArgs.route !== 'byok') throw new Error('--key-from-env requires --route byok.');
   if (cliArgs.keyFromEnv) byokHeaders('byok', { fromEnv: true, provider: typeof cliArgs.keyFromEnv === 'string' ? cliArgs.keyFromEnv : null });
   const runtimeMode = cliArgs.runtimeMode || 'remote';
@@ -5022,6 +5096,17 @@ export async function startTerminalRepl() {
   _activeStreamClient = () => streamClient;
   let activeLocalAgent = null;
 
+  const workbenchController = workbench
+    ? createWorkbenchTuiController({
+        workbench,
+        emit: (event, opts = {}) => {
+          const sid = session.id || _rustTuiEnsureSessionId?.();
+          if (sid) tapSseEvent(event, { sessionId: sid, ...opts });
+        },
+      })
+    : null;
+  _activeWorkbenchController = workbenchController;
+
   const ctx = {
     auth,
     pluginRegistry,
@@ -5039,6 +5124,8 @@ export async function startTerminalRepl() {
     localSessionId,
     keyFromEnv: cliArgs.keyFromEnv,
     cliArgs,
+    workbench,
+    workbenchController,
   };
   ctx.refreshAuth = createSessionAuthSync({ auth, session });
   const rustPreviewedAttachments = new Set();
@@ -6055,6 +6142,9 @@ export async function startTerminalRepl() {
       _submitExternalPrompt?.(instruction);
       return;
     }
+    if (workbenchController?.isRunning && !instruction.startsWith('/')) {
+      if (await workbenchController.submitFollowup(instruction)) return;
+    }
     if (submitActiveFollowup) {
       const skillPrompt = expandSkillShortcut(instruction, toolExecutor);
       if (skillPrompt) instruction = skillPrompt;
@@ -6181,6 +6271,7 @@ export async function startTerminalRepl() {
               // active executor is LocalAgent (activeLocalAgent). Without
               // this, Esc/interrupt was a no-op for --local/--direct turns.
               activeLocalAgent?.cancel?.();
+              workbenchController?.cancelActiveTurn();
               break;
             case 'background': {
               const toolId = String(data.tool_id || '').trim();
@@ -6296,6 +6387,7 @@ export async function startTerminalRepl() {
           } }, { sessionId: session.id });
         },
         onExit: ({ code, signal, failure, recentEvents, terminalState }) => {
+          workbenchController?.detach();
           stopBackgroundJobsSubscription?.();
           stopBackgroundJobsSubscription = null;
           _rustApprovalBridge?.close();
@@ -6371,17 +6463,24 @@ export async function startTerminalRepl() {
         ...commandCompletions('/'),
         ...commandCompletions('/help '),
         '/help keys',
+        ...(workbench ? ['/logs', '/refresh', '/sync'] : []),
         ...HELP_GROUPS.flatMap(group => group.commands.map(([name]) => name)),
       ])].sort();
       const rustSkillCompletions = (toolExecutor?.listSkills?.() || [])
         .map(skill => ({ name: `$${skill.name}`, description: skill.description || 'Invoke this skill' }));
+      const workbenchDescriptions = {
+        '/logs': 'Show recent A2A observability journal events',
+        '/refresh': 'Reload agent-registry.json and re-probe Agent Cards',
+        '/sync': 'Sync registered Workbench roots with the Control Plane',
+      };
       _rustTuiHost.send({ v: 2, seq: 1, ts: new Date().toISOString(), type: 'command_catalog', session_id: rustSessionId, agent_id: 'main',
         data: { commands: [
           ...rustCompletions.map(name => ({ name, description: ['/tui', '/tui default'].includes(name)
-            ? 'Return to the Node default view, keeping this session' : slashCompletionDescription(name) })),
+            ? 'Return to the Node default view, keeping this session' : (workbenchDescriptions[name] || slashCompletionDescription(name)) })),
           ...rustSkillCompletions,
         ] } });
       await sendRustTranscriptSnapshot(snapshotMode);
+      workbenchController?.attach();
     } catch (error) {
       _rustTuiEnsureSessionId = null;
       if (restoreStderr) process.stderr.write = restoreStderr;
@@ -6392,7 +6491,7 @@ export async function startTerminalRepl() {
     }
   }
   ctx.openRustView = openRustView;
-  if (startInRust) await openRustView(undefined, startupResumeMode);
+  if (startInRust) await openRustView(workbench ? 'workbench' : undefined, startupResumeMode);
   _checkForUpgradeAndAnnounce().catch(() => {});
   let _pasteLines = [];
   let _pasteFlushTimer = null;
@@ -6617,6 +6716,18 @@ export async function startTerminalRepl() {
       }
       await handleCommand(input, ctx);
       showPrompt();
+      return;
+    }
+
+    if (workbenchController) {
+      const result = await workbenchController.runTurn(input, { session, jsonlWriter, sendSessionState: sendRustSessionState, followupId });
+      for (const item of result.nextFollowups || []) queueOrRunLine(item);
+      if (!result.ok) {
+        for (const item of queueOrRunLine.remove(item => Boolean(item?.followupId))) {
+          await jsonlWriter.persistFollowup({ id: item.followupId, instruction: item.instruction, status: 'held' });
+        }
+      }
+      if (!_rustTuiActive) showPrompt();
       return;
     }
 
@@ -7559,6 +7670,9 @@ export async function startTerminalRepl() {
   }
 
   rl.on('close', async () => {
+    workbenchController?.detach();
+    _activeWorkbenchController = null;
+    await workbench?.onClose?.();
     await closeAttachSession('session ended');
     _rustTuiHost?.close();
     _rustTuiHost = null;
@@ -7572,6 +7686,8 @@ export async function startTerminalRepl() {
     await hookRunner.run('Stop', { input: { session_id: session.id || '' } });
     await jsonlWriter.close();
     process.stderr.write(`\n  ${c.dim('session ended')}\n\n`);
-    process.exit(0);
+    if (workbench) resolveWorkbenchClosed();
+    else process.exit(0);
   });
+  if (workbenchClosed) await workbenchClosed;
 }

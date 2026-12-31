@@ -93,3 +93,24 @@ test('Workbench reuses healthy agents started by workbench init', async () => {
     assert.equal(agents.workers[0].process, null);
     assert.deepEqual(agents.probes.map(probe => probe.port), [18777, workerPort]);
 });
+
+test('discovery starts native workers unless an explicit sandbox Compose path is supplied', async () => {
+    for (const sandboxCompose of [null, '/deployment/docker-compose.yml']) {
+        const spawned = [];
+        const probes = new Map();
+        await startWorkbenchAgents([{ root: '/repo', name: 'repo', hash: '0123456789abcdef' }], {
+            orchestratorPort: 18777, sandboxCompose,
+            assertPortsAvailable: async () => {},
+            spawnProcess: args => { spawned.push(args); return { pid: 100 + spawned.length, stopped: new Promise(() => {}) }; },
+            probe: async url => {
+                const count = (probes.get(url) || 0) + 1;
+                probes.set(url, count);
+                return { ok: count > 1, local: true, httpStatus: 200,
+                    name: new URL(url).port === '18777' ? 'Bahulam agent:orchestrator' : 'Bahulam agent:worker' };
+            },
+        });
+        assert.deepEqual(spawned[0].args, ['--local']);
+        assert.deepEqual(spawned[1].args, sandboxCompose ? ['--local', '--sandbox-compose', sandboxCompose] : ['--local']);
+        assert.equal(spawned[1].cwd, '/repo');
+    }
+});

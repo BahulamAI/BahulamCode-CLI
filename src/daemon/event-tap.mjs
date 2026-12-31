@@ -143,8 +143,8 @@ const SSE_TO_V2 = Object.freeze({
   tool_result: 'tool_finished', tool_done: 'tool_finished',
   tool_started: 'tool_started', tool_output_delta: 'tool_output_delta',
   approval_required: 'approval_required', approval_decided: 'approval_decided',
-  sub_agent_start: 'agent_spawned', worker_start: 'agent_spawned',
-  sub_agent_complete: 'agent_finished', worker_done: 'agent_finished',
+  sub_agent_start: 'agent_spawned', worker_start: 'agent_spawned', agent_spawned: 'agent_spawned',
+  sub_agent_complete: 'agent_finished', worker_done: 'agent_finished', agent_finished: 'agent_finished',
   worker_update: 'agent_status', agent_status: 'agent_status',
   plan: 'plan_updated', plan_created: 'plan_updated', artifact_created: 'artifact_created',
   file_diff: 'diff', diff: 'diff', test_result: 'test_result',
@@ -328,6 +328,7 @@ function project(type, src, identity) {
         else status = 'done';
       }
       return { agent_id: identity.agentId, status,
+        ...(src.type ? { type: src.type } : {}), ...(src.task ? { task: src.task } : {}),
         current_tool_id: src.current_tool_id, tokens: typeof src.tokens === 'number' ? {total:src.tokens} : (src.tokens ?? normalizedUsage(src)), ...normalizedUsage(src), elapsed_ms: src.elapsed_ms };
     }
     case 'plan_updated':

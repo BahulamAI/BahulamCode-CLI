@@ -9,7 +9,7 @@ export function isWorkbenchReviewPrompt(prompt) {
         || (text.match(/\brepo(?:sitory)?\b/gi)?.length ?? 0) >= 2;
 }
 
-export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onToolCalls } = {}) {
+export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onToolCalls, workerIds } = {}) {
     const managed = readWorkstationConfig().control_plane?.enabled === true;
     const row = readWorkbenchRegistry().find(agent => agent.id === 'orchestrator');
     const endpoint = row?.routes?.[managed ? 'managed' : 'local'] || row?.agent_card_url;
@@ -20,7 +20,7 @@ export async function runWorkbenchReviewPrompt(prompt, { signal, onUsage, onTool
         dispatchRef = await createManagedDispatch({ agentId: row.id, instruction: prompt, operation: 'review-prompt' });
     }
     const output = await RemoteTriggerTool.call({
-        endpoint, task: prompt, protocol: 'a2a', operation: 'review-prompt', dispatchRef, signal, onUsage, onToolCalls,
+        endpoint, task: prompt, protocol: 'a2a', operation: 'review-prompt', dispatchRef, signal, onUsage, onToolCalls, workerIds,
     });
     const ok = output.startsWith('A2A task ') && output.includes(' (completed):\n');
     if (!ok) return { ok: false, output, answer: output };

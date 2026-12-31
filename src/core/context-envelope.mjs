@@ -67,3 +67,29 @@ export function buildContextEnvelope({
     task_state: projectContext?.task_state || [],
   };
 }
+
+/** Runtime-owned identifiers, distinct from persistent A2A repository hashes. */
+export function runtimeProjectContext(context = {}) {
+  const blocks = [];
+  const resources = (context.project_resources || []).map(resource => ({
+    project_id: resource.project_id, root: resource.root, name: resource.name,
+  }));
+  if (resources.length) blocks.push([
+    'Registered tool projects for this process (use these exact project_id values):',
+    JSON.stringify(resources),
+    'Use project-relative paths. A2A agent IDs and repository hashes are routing identifiers, not tool project_id values.',
+  ].join('\n'));
+  const workbench = context.workbench_context;
+  if (workbench) blocks.push([
+    `Workbench session mode: ${workbench.mode}.`,
+    workbench.mode === 'local'
+      ? 'Local A2A tasks do not depend on the Control Plane. A worker connection failure is not evidence of a Control Plane outage.'
+      : 'Managed tasks require Control Plane authorization.',
+    'The following runtime-provided inventory replaces global registry discovery for this task. Use only these worker endpoints; do not read the workstation registry to select more workers.',
+    JSON.stringify(workbench.workers),
+    workbench.coordinator
+      ? 'You coordinate this session. Delegate repository inspection to the appropriate listed worker with RemoteTrigger; collect evidence from multiple workers when needed. Your process working directory is not a user repository.'
+      : 'Inspect your own registered tool project. Delegate work in other repositories using their listed endpoints; do not use their agent IDs as local project IDs.',
+  ].join('\n'));
+  return blocks.join('\n\n');
+}

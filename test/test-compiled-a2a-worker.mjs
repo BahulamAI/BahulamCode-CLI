@@ -74,8 +74,10 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     ].join('\n'));
 
     const modelOffers = [];
+    const gatewayAuthorizations = [];
     const toolResults = [];
     const gateway = createServer(async (req, res) => {
+        gatewayAuthorizations.push(req.headers.authorization);
         let raw = '';
         for await (const chunk of req) raw += chunk;
         const { tools, messages } = JSON.parse(raw);
@@ -97,7 +99,8 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     servers.push(gateway);
     process.env.BAHULAM_HOME = home;
     process.env.BAHULAM_GATEWAY_URL = 'http://127.0.0.1:' + await listen(gateway) + '/v1';
-    process.env.B0_TOKEN = 'fixture-gateway-token';
+    delete process.env.B0_TOKEN;
+    await fs.writeFile(path.join(home, 'config.json'), JSON.stringify({ token: 'fixture-gateway-token' }));
     ensureWorkbenchPeerToken();
 
     const source = '.bahulam/agents/my-greeter.yaml';
@@ -123,7 +126,18 @@ test('compiled local A2A worker publishes its skills and enforces the installed 
     assert.ok(card.capabilities.extensions.includes('bahulam:agent-spec-sha256:' + compiled.definitionHash));
     const send = task => RemoteTriggerTool.call({ endpoint, task, protocol: 'a2a', timeout: 15000 });
     assert.match(await send('Greet Sunitha.'), /Hello, Sunitha!/);
+    assert.ok(gatewayAuthorizations.every(value => value === 'Bearer fixture-gateway-token'));
+    const priorCalls = gatewayAuthorizations.length;
+    // Simulate /login while the same A2A process remains alive.
+    await fs.writeFile(path.join(home, 'config.json'), JSON.stringify({ token: 'fixture-refreshed-token' }));
     assert.match(await send('Run the denial check.'), /not allowed for agent 'My Greeter'/);
+    assert.ok(gatewayAuthorizations.length > priorCalls);
+    assert.ok(gatewayAuthorizations.slice(priorCalls).every(value => value === 'Bearer fixture-refreshed-token'));
+    const afterRefreshCalls = gatewayAuthorizations.length;
+    await fs.writeFile(path.join(home, 'config.json'), '{}');
+    assert.match(await send('After logout.'), /Sign in with the local Bahulam CLI/);
+    assert.equal(gatewayAuthorizations.length, afterRefreshCalls);
+    await fs.writeFile(path.join(home, 'config.json'), JSON.stringify({ token: 'fixture-refreshed-token' }));
     assert.equal(toolResults.length, 2);
     assert.ok(modelOffers.every(offer => offer.length === 1 && offer[0] === toolName));
 

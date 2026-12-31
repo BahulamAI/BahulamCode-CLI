@@ -56,20 +56,28 @@ function fallbackEvent(event) {
   return { type: event.type, agent_id: take(event.agent_id, 100), data };
 }
 
+function isRunnableBinary(binary) {
+  return Boolean(binary) && fs.existsSync(binary) && spawnSync(binary, ['--version'], {
+    stdio: 'ignore', timeout: 2000, windowsHide: true,
+  }).status === 0;
+}
+
 export function rustTuiBinary(env = process.env) {
+  if (env.BAHULAM_TUI_BINARY) return env.BAHULAM_TUI_BINARY;
   const name = process.platform === 'win32' ? 'bahulam-tui.exe' : 'bahulam-tui';
   const bundled = path.resolve(here, '../../native', process.platform + '-' + process.arch, name);
   const debug = path.resolve(here, '../../rust/target/debug', name);
-  return env.BAHULAM_TUI_BINARY || (fs.existsSync(debug) ? debug : bundled);
+  if (fs.existsSync(debug)) {
+    if (isRunnableBinary(debug) || !fs.existsSync(bundled)) return debug;
+    return bundled;
+  }
+  return bundled;
 }
 
 // A matching architecture alone cannot establish that the host loader and
 // shared libraries can run the packaged executable (especially on Linux).
-export function rustTuiAvailable() {
-  const binary = rustTuiBinary();
-  return fs.existsSync(binary) && spawnSync(binary, ['--version'], {
-    stdio: 'ignore', timeout: 2000, windowsHide: true,
-  }).status === 0;
+export function rustTuiAvailable(env = process.env) {
+  return isRunnableBinary(rustTuiBinary(env));
 }
 
 // cmd.exe and Windows Terminal commonly omit TERM. Node's Windows TTY

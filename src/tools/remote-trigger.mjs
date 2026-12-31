@@ -11,6 +11,7 @@ import { bahulamHome } from '../core/paths.mjs';
 import { readWorkbenchPeerToken } from '../factory/peer-auth.mjs';
 import { loadAgentRegistry } from '../sandbox/registry.mjs';
 import { publishRecord, RECORDS } from '../sandbox/bus-bridge.mjs';
+import { A2A_TASK_TIMEOUT_MS } from '../a2a/task-control.mjs';
 
 export const RemoteTriggerTool = {
     name: 'RemoteTrigger',
@@ -55,7 +56,7 @@ export const RemoteTriggerTool = {
         }
 
         if (input.protocol === 'a2a') {
-            return callA2AAgent({ ...input, endpoint, timeoutMs: input.timeout || 300000, fireAndForget: input.async });
+            return callA2AAgent({ ...input, endpoint, timeoutMs: input.timeout || A2A_TASK_TIMEOUT_MS, fireAndForget: input.async });
         }
 
         try {
@@ -100,7 +101,7 @@ export const RemoteTriggerTool = {
     },
 };
 
-async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, operation, dispatchRef, parentTaskId, runId, structured, onTask, onUsage, onToolCalls, onHandoff, onEvent, signal }) {
+async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegateTo, workerIds, operation, dispatchRef, parentTaskId, runId, structured, onTask, onAccepted, onUsage, onToolCalls, onHandoff, onEvent, signal }) {
     let target;
     try { target = new URL(endpoint); }
     catch { return `A2A error: invalid endpoint URL: ${endpoint}`; }
@@ -122,6 +123,12 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
     const fromAgent = 'orchestrator';
     let client;
     let acceptedTaskId;
+    let acceptedNotified = false;
+    const cancelAccepted = async () => {
+        if (localHost && !dispatchRef && acceptedTaskId) {
+            await client.cancelTask({ id: acceptedTaskId, tenant: '', metadata: undefined }, { signal: AbortSignal.timeout(5000) });
+        }
+    };
     // GAP-09: D_a2a_message for the outgoing delegation (display/transcript only).
     publishRecord(RECORDS.D_A2A_MESSAGE, capDRecord({
         message_id: messageId,
@@ -157,6 +164,7 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
             parts: [{ text: String(task || '') }],
             metadata: {
                 ...(delegateTo && { workbenchWorkerId: delegateTo }),
+                ...(localHost && workerIds !== undefined && { workbenchWorkerIds: workerIds }),
                 ...(operation && { workbenchOperation: operation }),
                 ...(dispatchRef && { workbenchDispatchRef: dispatchRef }),
                 ...(localHost && parentTaskId && { workbenchParentTaskId: parentTaskId }),
@@ -179,6 +187,10 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
                 if (!p) continue;
                 if (p.$case === 'task') acceptedTaskId = p.value?.id || acceptedTaskId;
                 if (p.$case === 'statusUpdate') acceptedTaskId = p.value?.taskId || acceptedTaskId;
+                if (acceptedTaskId && !acceptedNotified) {
+                    acceptedNotified = true;
+                    onAccepted?.({ taskId: acceptedTaskId, contextId: p.value?.contextId, endpoint, cancel: cancelAccepted });
+                }
                 if (p.$case === 'task') finalTask = p.value;
                 else if (p.$case === 'message') finalMessage = p.value;
                 else if (p.$case === 'artifactUpdate') {
@@ -228,8 +240,8 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         }));
         return structured === true && handoff ? handoff : summary.text;
     } catch (err) {
-        if (signal?.aborted && localHost && !dispatchRef && acceptedTaskId) {
-            try { await client.cancelTask({ id: acceptedTaskId, tenant: '', metadata: undefined }, { signal: AbortSignal.timeout(1500) }); }
+        if (controller.signal.aborted && localHost && !dispatchRef && acceptedTaskId) {
+            try { await cancelAccepted(); }
             catch { /* A disconnected worker may already have finished or stopped. */ }
         }
         return `A2A error: ${signal?.aborted ? 'canceled' : err?.name === 'AbortError' ? `timed out after ${timeoutMs}ms` : err.message}`;
@@ -237,6 +249,23 @@ async function callA2AAgent({ endpoint, task, timeoutMs, fireAndForget, delegate
         clearTimeout(timeout);
         signal?.removeEventListener('abort', abort);
     }
+}
+
+/** Authenticated input for an existing task; never starts an untracked model request. */
+export async function sendA2AIntervention({ endpoint, taskId, instruction, interventionId, workerId, timeoutMs = 5000 }) {
+    if (!isRegisteredA2AEndpoint(endpoint)) throw new Error('Follow-up endpoint is not registered.');
+    const url = new URL(endpoint);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('Live steering currently requires a local Workbench peer.');
+    const token = readWorkbenchPeerToken();
+    if (!token) throw new Error('Workbench peer authentication is required.');
+    const response = await fetch(`${url.origin}/_bahulam/tasks/${encodeURIComponent(taskId)}/interventions`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/json', 'X-Bahulam-Workbench-Peer': token },
+        body: JSON.stringify({ instruction, interventionId, workerId }),
+    });
+    if (response.status === 404 || response.status === 409) return { status: 'queued_next_turn', interventionId };
+    if (!response.ok) throw new Error(`Workbench follow-up rejected (HTTP ${response.status}).`);
+    return response.json();
 }
 
 export function reconstructStreamResult({ finalTask, finalMessage, streamedArtifacts = [], lastState = null }) {

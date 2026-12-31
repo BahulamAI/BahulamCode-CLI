@@ -108,6 +108,10 @@ impl Agent {
             && !matches!(
                 self.status.as_str(),
                 "idle"
+                    | "ready"
+                    | "online"
+                    | "offline"
+                    | "unavailable"
                     | "done"
                     | "complete"
                     | "completed"
@@ -182,6 +186,7 @@ pub struct Model {
     layout_changes: std::collections::VecDeque<(u64, usize)>,
     pub transcript_revision: u64,
     pub session: String,
+    pub product: String,
     session_announced: bool,
     last_mcp_inventory: Option<String>,
     pub cwd: String,
@@ -818,7 +823,7 @@ impl Model {
                 self.queued_prompts.clear();
                 self.archive = None;
                 self.agents.clear();
-                self.agents_open = false;
+                self.agents_open = self.product.eq_ignore_ascii_case("workbench");
                 self.agents_hidden = false;
                 self.agent_reports.clear();
                 self.turn_starts.clear();
@@ -1234,6 +1239,16 @@ impl Model {
         }
         match kind {
             "session_started" => {
+                if let Some(product) = data
+                    .get("product")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.product = safe_text(product);
+                    if self.product.eq_ignore_ascii_case("workbench") {
+                        self.agents_open = true;
+                    }
+                }
                 if let Some(cwd) = data
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -1250,7 +1265,12 @@ impl Model {
                 }
                 if !self.session_announced {
                     self.session_announced = true;
-                    self.card(agent, "Session", self.cwd.clone(), "ready");
+                    let title = if self.product.eq_ignore_ascii_case("workbench") {
+                        "Workbench"
+                    } else {
+                        "Session"
+                    };
+                    self.card(agent, title, self.cwd.clone(), "ready");
                 }
             }
             "turn_started" => {
@@ -1673,6 +1693,14 @@ impl Model {
                         row.started_at = Some(Instant::now());
                     }
                 } else if kind == "agent_status" {
+                    let label = text(data, "type");
+                    if !label.is_empty() {
+                        row.label = label;
+                    }
+                    let task = text(data, "task");
+                    if !task.is_empty() {
+                        row.task = task;
+                    }
                     let status = text(data, "status");
                     if !status.is_empty() {
                         row.status = status;
@@ -1687,6 +1715,8 @@ impl Model {
                             (row.active() && !self.replaying_history).then(Instant::now);
                     } else if !row.active() {
                         row.stop_clock();
+                    } else if !self.replaying_history && row.started_at.is_none() {
+                        row.started_at = Some(Instant::now());
                     }
                     if !row.active() {
                         row.current_tool.clear();

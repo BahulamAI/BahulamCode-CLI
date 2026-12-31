@@ -29,7 +29,12 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     yield* namespaceNodeEvents(runServiceNode(node, ctx, options), { node, runId: options.runId });
     return;
   }
-  const effectiveAgent = withEffectiveTools(node, agent);
+  let effectiveAgent = withEffectiveTools(node, agent);
+  if (ctx.workbenchContext?.coordinator) {
+    const tools = (effectiveAgent.tools || []).filter(tool => ['RemoteTrigger', 'workbench_run_status'].includes(tool));
+    if (!tools.length) throw new Error('The Workbench orchestrator needs an allowed routing tool.');
+    effectiveAgent = { ...effectiveAgent, tools };
+  }
   const scopedExecutor = createScopedToolExecutor(ctx.toolExecutor, effectiveAgent, {
     projectRoot: ctx.cwd || process.cwd(),
     sandbox: ctx.sandbox || undefined,
@@ -88,12 +93,18 @@ export async function* runNode(node, agent, instruction, ctx, options = {}) {
     toolAllowlist,
     onModelUsage: ctx.onModelUsage,
     directMaxOutputTokens: ctx.directMaxOutputTokens,
+    interventionSource: ctx.interventionSource,
     signal: options.signal,
   });
 
   const projectContext = loadProjectContext({ cwd: ctx.cwd || process.cwd() });
   ctx.onInstructionFiles?.(projectContext.files.filter(file => file.label === 'AGENTS.md' && file.content));
-  yield* namespaceNodeEvents(localAgent.execute(instruction, instructionContext(projectContext, ctx.toolExecutor.getAgentContext?.())), { node, runId: options.runId });
+  yield* namespaceNodeEvents(localAgent.execute(instruction, {
+    ...instructionContext(projectContext, ctx.toolExecutor.getAgentContext?.()),
+    cwd: ctx.cwd || process.cwd(),
+    project_resources: ctx.workbenchContext?.coordinator ? [] : (ctx.toolExecutor.getProjectResources?.() || []),
+    workbench_context: ctx.workbenchContext,
+  }), { node, runId: options.runId });
 }
 
 // A job node runs a process instead of an LLM. It blocks its graph edge

@@ -64,6 +64,7 @@ fn status_glyph(unicode: &'static str) -> &'static str {
     }
     match unicode {
         "○" => ".",
+        "●" => "*",
         "◐" => "*",
         "✓" => "+",
         "✗" => "x",
@@ -74,17 +75,31 @@ fn status_glyph(unicode: &'static str) -> &'static str {
     }
 }
 
+fn is_workbench(model: &Model) -> bool {
+    model.product.eq_ignore_ascii_case("workbench")
+}
+
 fn model_label_text(model: &Model) -> String {
-    let mut label = middle_ellipsis(&safe_text(&model.model), 28);
+    let mut parts = Vec::new();
+    let base = middle_ellipsis(&safe_text(&model.model), 28);
+    if !base.is_empty() {
+        parts.push(base);
+    }
     if !model.model_mode.is_empty() {
-        label.push_str(&format!(" · {}", safe_text(&model.model_mode)));
+        parts.push(safe_text(&model.model_mode));
     }
     if model.model_route.eq_ignore_ascii_case("byok") {
-        label.push_str(" · BYOK");
+        parts.push("BYOK".into());
+    } else if is_workbench(model) {
+        if !model.model_route.is_empty() {
+            parts.push(safe_text(&model.model_route));
+        } else if parts.is_empty() {
+            parts.push("Workbench".into());
+        }
     } else {
-        label.push_str(" · Platform");
+        parts.push("Platform".into());
     }
-    label
+    parts.join(" · ")
 }
 
 fn palette(theme: &str) -> Palette {
@@ -644,10 +659,19 @@ fn draw_agents(
         } else {
             status.into()
         };
+        let name_budget = if compact {
+            16
+        } else {
+            let tree_w = UnicodeWidthStr::width(tree.as_str());
+            let status_w = UnicodeWidthStr::width(status.as_str());
+            (inner.width as usize)
+                .saturating_sub(tree_w + status_w + 5)
+                .clamp(10, 26)
+        };
         let identity = format!(
             "{tree}{} {}",
             status_glyph(glyph),
-            middle_ellipsis(agent_display_name(agent), if compact { 16 } else { 10 })
+            middle_ellipsis(agent_display_name(agent), name_budget)
         );
         let activity = agent_activity(agent);
         let suffix = if stats.is_empty() {
@@ -728,7 +752,13 @@ fn draw_agents(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(if active { p.accent } else { p.border }))
-                .title(if active {
+                .title(if is_workbench(model) {
+                    if active {
+                        " A2A Agents · Esc hide "
+                    } else {
+                        " A2A Agents · Alt+A "
+                    }
+                } else if active {
                     " Agents · Esc hide "
                 } else {
                     " Agents · Alt+A "
@@ -1158,7 +1188,11 @@ pub fn draw_with_view(
     };
     let header = Line::from(vec![
         Span::styled(
-            " BAHULAM ",
+            if is_workbench(model) {
+                " BAHULAM WORKBENCH "
+            } else {
+                " BAHULAM "
+            },
             Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -1344,7 +1378,15 @@ pub fn draw_with_view(
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(p.border))
-                    .title(" Plan · pinned "),
+                    .title(if is_workbench(model) {
+                        if model.status == "working" {
+                            " Workbench · A2A Flow "
+                        } else {
+                            " Workbench · A2A Topology "
+                        }
+                    } else {
+                        " Plan · pinned "
+                    }),
             ),
             rows[2],
         );
@@ -1467,7 +1509,11 @@ pub fn draw_with_view(
                     Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    "Ask Bahulam to change or explain your code",
+                    if is_workbench(model) {
+                        "Ask Workbench (or @repo <task>, /agents, /status)"
+                    } else {
+                        "Ask Bahulam to change or explain your code"
+                    },
                     Style::default().fg(p.muted),
                 ),
             ])]
@@ -1898,7 +1944,8 @@ fn centered_rect(width: u16, height: u16, area: ratatui::layout::Rect) -> ratatu
 fn agent_state(status: &str, p: Palette) -> (&'static str, Color) {
     match status {
         "working" | "running" => ("◐", p.info),
-        "failed" => ("✗", p.danger),
+        "online" | "ready" => ("●", p.success),
+        "failed" | "offline" | "unavailable" => ("✗", p.danger),
         "done" | "complete" | "completed" => ("✓", p.success),
         "unconfirmed" => ("?", p.warning),
         _ => ("○", p.muted),
@@ -3888,6 +3935,95 @@ mod row_measurement_tests {
         };
         assert!(card_row_count(&card, 0, &HashSet::new(), palette("dark"), 80) > 1);
         ROW_MEASUREMENTS.with(|cache| assert!(cache.borrow().len() <= MAX_ROW_MEASUREMENTS));
+    }
+
+    #[test]
+    fn workbench_session_renders_cli_styled_header_and_a2a_hierarchy() {
+        let mut model = Model::default();
+        let events = [
+            serde_json::json!({
+                "v": 2, "seq": 1, "ts": "2026-12-30T00:00:00Z", "type": "session_started",
+                "session_id": "wb-1", "agent_id": "main",
+                "data": { "cwd": "/tmp/workspace", "product": "workbench" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 2, "ts": "2026-12-30T00:00:00Z", "type": "session_state",
+                "session_id": "wb-1", "agent_id": "main",
+                "data": { "cwd": "/tmp/workspace", "model": "", "model_mode": "Local", "permission_mode": "local", "status": "ready" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 3, "ts": "2026-12-30T00:00:00Z", "type": "agent_spawned",
+                "session_id": "wb-1", "agent_id": "orchestrator", "parent_agent_id": "main",
+                "data": { "type": "Orchestrator", "task": "Local A2A router · :8777" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 4, "ts": "2026-12-30T00:00:00Z", "type": "agent_status",
+                "session_id": "wb-1", "agent_id": "orchestrator", "parent_agent_id": "main",
+                "data": { "status": "online" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 5, "ts": "2026-12-30T00:00:00Z", "type": "agent_spawned",
+                "session_id": "wb-1", "agent_id": "repo-db", "parent_agent_id": "orchestrator",
+                "data": { "type": "db-reviewer@v1", "task": "compiled · read-only · :54321" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 6, "ts": "2026-12-30T00:00:00Z", "type": "agent_status",
+                "session_id": "wb-1", "agent_id": "repo-db", "parent_agent_id": "orchestrator",
+                "data": { "status": "online" }
+            }),
+            serde_json::json!({
+                "v": 2, "seq": 7, "ts": "2026-12-30T00:00:00Z", "type": "plan_updated",
+                "session_id": "wb-1", "agent_id": "main",
+                "data": { "items": ["[done] orchestrator (:8777) · online", "[done] db-reviewer@v1 (:54321) · compiled · ro"] }
+            }),
+        ];
+        for raw in events {
+            let env: crate::protocol::EventEnvelope = serde_json::from_value(raw).unwrap();
+            model.apply(&env).unwrap();
+        }
+        assert!(model.agents_open);
+        assert!(model.agents.iter().all(|a| !a.active()));
+
+        let backend = ratatui::backend::TestBackend::new(120, 32);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_with_view(
+                    frame,
+                    &model,
+                    usize::MAX,
+                    true,
+                    "dark",
+                    "",
+                    0,
+                    &HashSet::new(),
+                    None,
+                    true,
+                    None,
+                    None,
+                    0,
+                    None,
+                    0,
+                    false,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("BAHULAM WORKBENCH"), "{screen}");
+        assert!(screen.contains("A2A Agents · Alt+A"), "{screen}");
+        assert!(screen.contains("Workbench · A2A Topology"), "{screen}");
+        assert!(screen.contains("Orchestrator"), "{screen}");
+        assert!(screen.contains("db-reviewer@v1"), "{screen}");
+        assert!(screen.contains("Ask Workbench"), "{screen}");
+        assert!(!screen.contains("· Platform"), "{screen}");
     }
 }
 
