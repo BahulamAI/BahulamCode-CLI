@@ -219,7 +219,11 @@ test('NEGATIVE CONTROL: a durable consumer bound to a different scope is refused
   const broker = stubBroker({
     existing: {
       name: CONSUMER_DISPATCH,
-      config: { durable_name: CONSUMER_DISPATCH, filter_subject: 'wb.other.w1.dispatch.v1' },
+      config: {
+        durable_name: CONSUMER_DISPATCH,
+        filter_subject: 'wb.other.w1.dispatch.v1',
+        ack_policy: 'explicit',
+      },
     },
   });
   const client = createTransportClient({
@@ -231,6 +235,65 @@ test('NEGATIVE CONTROL: a durable consumer bound to a different scope is refused
     (error) => error.code === 'consumer_scope_conflict' && error.permanent === true,
   );
   assert.equal(broker.calls.filter((entry) => entry[0] === 'add').length, 0, 'a conflict must not rebind');
+});
+
+test('NEGATIVE CONTROL: a durable consumer with missing filter_subject is refused', async () => {
+  const broker = stubBroker({
+    existing: {
+      name: CONSUMER_DISPATCH,
+      config: { durable_name: CONSUMER_DISPATCH, ack_policy: 'none' },
+    },
+  });
+  const client = createTransportClient({
+    settings: { servers: ['nats://127.0.0.1:30302'] },
+    loader: async () => broker.module,
+  });
+  await assert.rejects(
+    () => ensureDurableConsumer({ client, tenantKey: 't1', workbenchKey: 'w1' }),
+    (error) => error.code === 'consumer_scope_conflict' && error.permanent === true,
+  );
+});
+
+test('NEGATIVE CONTROL: a durable consumer with multi-subject foreign filter_subjects is refused', async () => {
+  const broker = stubBroker({
+    existing: {
+      name: CONSUMER_DISPATCH,
+      config: {
+        durable_name: CONSUMER_DISPATCH,
+        filter_subjects: ['wb.t1.w1.dispatch.v1', 'wb.t1.other.dispatch.v1'],
+        ack_policy: 'explicit',
+      },
+    },
+  });
+  const client = createTransportClient({
+    settings: { servers: ['nats://127.0.0.1:30302'] },
+    loader: async () => broker.module,
+  });
+  await assert.rejects(
+    () => ensureDurableConsumer({ client, tenantKey: 't1', workbenchKey: 'w1' }),
+    (error) => error.code === 'consumer_scope_conflict' && error.permanent === true,
+  );
+});
+
+test('NEGATIVE CONTROL: a durable consumer without explicit ack_policy is refused', async () => {
+  const broker = stubBroker({
+    existing: {
+      name: CONSUMER_DISPATCH,
+      config: {
+        durable_name: CONSUMER_DISPATCH,
+        filter_subject: 'wb.t1.w1.dispatch.v1',
+        ack_policy: 'none',
+      },
+    },
+  });
+  const client = createTransportClient({
+    settings: { servers: ['nats://127.0.0.1:30302'] },
+    loader: async () => broker.module,
+  });
+  await assert.rejects(
+    () => ensureDurableConsumer({ client, tenantKey: 't1', workbenchKey: 'w1' }),
+    (error) => error.code === 'consumer_policy_conflict' && error.permanent === true,
+  );
 });
 
 // ---------------------------------------------------------------------------

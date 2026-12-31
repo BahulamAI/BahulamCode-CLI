@@ -129,7 +129,12 @@ function stubAdapter() {
     jetstreamManager() {
       return {
         consumers: {
-          async info() { return { name: CONSUMER_DISPATCH, config: { filter_subject: 'wb.t1.w1.dispatch.v1' } }; },
+          async info() {
+            return {
+              name: CONSUMER_DISPATCH,
+              config: { filter_subject: 'wb.t1.w1.dispatch.v1', ack_policy: 'explicit' },
+            };
+          },
           async add() { throw new Error('must not create a second consumer'); },
         },
       };

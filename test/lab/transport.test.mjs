@@ -68,7 +68,11 @@ test('the nats module is imported in exactly one place, and only lazily', () => 
   assert.equal(lazyHits[0].file, 'a2a/lab/client.mjs');
 });
 
-test('NEGATIVE-AWARE: Local mode resolves zero broker libraries at runtime', async () => {
+const registerHooksSkip = typeof nodeModule.registerHooks === 'function'
+  ? false
+  : 'node:module.registerHooks requires Node >= 22.15';
+
+test('NEGATIVE-AWARE: Local mode resolves zero broker libraries at runtime', { skip: registerHooksSkip }, async () => {
   const hits = [];
   const hook = nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -89,7 +93,7 @@ test('NEGATIVE-AWARE: Local mode resolves zero broker libraries at runtime', asy
   }
 });
 
-test('NEGATIVE-AWARE: managed+HTTP resolves zero broker libraries at runtime', async () => {
+test('NEGATIVE-AWARE: managed+HTTP resolves zero broker libraries at runtime', { skip: registerHooksSkip }, async () => {
   const hits = [];
   const hook = nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -106,7 +110,7 @@ test('NEGATIVE-AWARE: managed+HTTP resolves zero broker libraries at runtime', a
   }
 });
 
-test('the positive control: managed+nats DOES reach the broker library', async () => {
+test('the positive control: managed+nats DOES reach the broker library', { skip: registerHooksSkip }, async () => {
   const hits = [];
   const hook = nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -125,7 +129,7 @@ test('the positive control: managed+nats DOES reach the broker library', async (
   }
 });
 
-test('a missing broker module fails with the typed nats_unavailable code', async () => {
+test('a missing broker module fails with the typed nats_unavailable code', { skip: registerHooksSkip }, async () => {
   const { resolveTransport, isFallbackEligible } = await import('../../src/a2a/transport-select.mjs');
   // Point resolution at an empty directory: `nats` is genuinely unresolvable.
   const script = `

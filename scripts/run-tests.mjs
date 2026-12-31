@@ -254,6 +254,13 @@ const UNIT_TESTS = [
     'test/test-connect-byok.mjs',
     'test/test-workbench-rust-screen.mjs',
     'test/test-agent-spec-compiler.mjs',
+    'test/lab/broker.test.mjs',
+    'test/lab/consumer.test.mjs',
+    'test/lab/contract.test.mjs',
+    'test/lab/fixture.test.mjs',
+    'test/lab/transport.test.mjs',
+    'test/lab/tui-cache.test.mjs',
+    'test/lab/wiring.test.mjs',
 ];
 
 // ── Integration tests ────────────────────────────────────────────────────────
@@ -287,6 +294,14 @@ const INTEGRATION_TESTS = [
 const onDisk = readdirSync(path.join(root, 'test'))
     .filter((name) => name.endsWith('.mjs'))
     .map((name) => `test/${name}`)
+    .concat(
+        collectMjs(path.join(root, 'test'))
+            .filter((file) => {
+                const rel = path.relative(path.join(root, 'test'), file).split(path.sep).join('/');
+                return rel.includes('/') && rel.endsWith('.test.mjs');
+            })
+            .map((file) => path.relative(root, file).split(path.sep).join('/')),
+    )
     .concat(
         collectMjs(path.join(root, 'src'))
             .filter((file) => file.endsWith('.test.mjs'))

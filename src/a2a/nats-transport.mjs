@@ -150,12 +150,33 @@ export async function ensureDurableConsumer({ client, tenantKey, workbenchKey })
     if (!isNotFound(error)) throw error;
   }
   if (info) {
-    const existingFilter = info?.config?.filter_subject;
-    if (existingFilter && existingFilter !== config.filter_subject) {
+    const existingConfig = info?.config ?? {};
+    const existingFilter = existingConfig.filter_subject;
+    const existingFilters = Array.isArray(existingConfig.filter_subjects)
+      ? existingConfig.filter_subjects
+      : null;
+    const hasExactSingleFilter = existingFilter === config.filter_subject
+      && (!existingFilters || (existingFilters.length === 1 && existingFilters[0] === config.filter_subject));
+    const hasExactFilterList = !existingFilter
+      && existingFilters !== null
+      && existingFilters.length === 1
+      && existingFilters[0] === config.filter_subject;
+    if (!hasExactSingleFilter && !hasExactFilterList) {
+      const bound = existingFilters
+        ? JSON.stringify(existingFilters)
+        : (existingFilter ?? '<none>');
       const error = new Error(
-        `durable consumer ${CONSUMER_DISPATCH} is bound to ${existingFilter}, not ${config.filter_subject}`,
+        `durable consumer ${CONSUMER_DISPATCH} is bound to ${bound}, not ${config.filter_subject}`,
       );
       error.code = 'consumer_scope_conflict';
+      error.permanent = true;
+      throw error;
+    }
+    if (existingConfig.ack_policy !== 'explicit') {
+      const error = new Error(
+        `durable consumer ${CONSUMER_DISPATCH} has ack_policy ${existingConfig.ack_policy ?? '<none>'}, expected 'explicit'`,
+      );
+      error.code = 'consumer_policy_conflict';
       error.permanent = true;
       throw error;
     }
